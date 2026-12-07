@@ -7,7 +7,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from contracts.interfaces import ImageProcessingInterface, LanguageModelInterface, ReceiptParsingInterface
 from core.logging import get_parser_logger
 from domain.parsing.parsing_result import ParsingResult
-from domain.parsing.retry_strategies import ParserRetryStrategies, receipt_from_validated
+from domain.parsing.retry_strategies import ParserRetryStrategies, accept_validated
 from domain.validation.validation_utils import validate_response_content, validate_with_pydantic
 from tracking import TokenUsage, extract_token_usage
 
@@ -30,7 +30,8 @@ class ReceiptParser(ReceiptParsingInterface):
     first call and then, depending on how validation failed, up to
     MAX_VALIDATION_RETRIES more: LLM self-correction (small/medium total mismatch),
     a focused-context re-parse (medium/large), and re-OCR with Vision (low OCR
-    quality, or medium/large errors). Neither method raises.
+    quality, or medium/large errors). A reply with no items or total counts as an
+    "empty" failure, retried only through re-OCR. Neither method raises.
     """
 
     def __init__(self, model_name: str = "gpt-4o-mini", temperature: float = 0.0,
@@ -122,6 +123,9 @@ Expected JSON format:
                     return finish(result)
 
             if retries_left and image_path and self.ocr_service:
+                # Re-OCR with Vision when the text is poor, or when text-only retries
+                # could not fix a medium/large error. An "empty" extraction from good
+                # OCR text is not retried: the image probably isn't a receipt.
                 low_quality = self.ocr_service.score_ocr_quality(ocr_text) < LOW_OCR_QUALITY
                 if low_quality or severity in ("medium", "large"):
                     retries_left -= 1
@@ -192,10 +196,7 @@ Remember: Return ONLY: JSON object, nothing else.
                 result.error = validated.error or "Validation failed"
                 return result
 
-            result.parsed = receipt_from_validated(validated.data)
-            result.raw_data = result.parsed.to_plain_dict()
-            result.valid = True
-            return result
+            return accept_validated(result, validated.data)
         except Exception as e:
             result.error = f"Unexpected error during receipt parsing: {e}"
             return result

@@ -9,7 +9,7 @@ from typing import Optional, Dict, Any, List, Union, Tuple
 from uuid import UUID
 
 from sqlalchemy.orm import Session
-from sqlalchemy.exc import SQLAlchemyError, IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 
 from config import DATABASE_URL
 from core.hashing import calculate_image_hash, calculate_receipt_data_hash
@@ -226,8 +226,10 @@ class ReceiptRepository:
                 session.flush()  # assigns the id; the context manager commits
             except IntegrityError as e:
                 raise DataIntegrityError(f"Data integrity error creating receipt: {e}")
-            except SQLAlchemyError as e:
+            except OperationalError as e:
                 raise DatabaseConnectionError(f"Database error creating receipt: {e}")
+            except SQLAlchemyError as e:
+                raise StorageError(f"Database error creating receipt: {e}")
 
             if receipt is not None and receipt.items:
                 self._save_receipt_items(session, orm_receipt.id, receipt.items)

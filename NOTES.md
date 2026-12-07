@@ -121,6 +121,23 @@ Done so far (overnight):
 - `test_unified_parser.py` deleted (printed output and asserted that dead methods exist)
 - `test_idempotency.py` rewritten on a per-test temp DB: its `sys.modules` purge re-imported
   `domain.models.receipt`, giving two `Receipt` classes and order-dependent `isinstance` failures
+- Old `PipelineTestHarness` (a test-only copy of the pipeline) deleted, with every test file built on
+  it: `harness/test_*`, `pipeline_tests/`, `pipeline/test_execution_trace|failure_matrix|
+  idempotency_behavior|invalid_transitions|termination_guarantees`, `property/test_pipeline_properties`,
+  `snapshots/` (compared the fake parser's configured output to JSON files, so it couldn't fail on
+  production code), `pipeline/test_pipeline_helpers` and `test_processor_repository_contract`
+  (their helpers are gone)
+- Replacement: `tests/harness/pipeline_harness.py` drives the real `Processor` + `ReceiptParser` +
+  `ValidationService` + `ReceiptRepository` (temp SQLite); only OCR and the LLM are scripted.
+  Scenarios kept where they mean something for the real pipeline (`tests/pipeline/test_processor.py`,
+  20 tests: happy path, OCR retries / give-up, duplicate by image and by content, self-correction,
+  partial save, Vision re-OCR, LLM outage, transient vs integrity save errors, bounded work) and
+  as properties (`tests/property/test_pipeline_properties.py`). Dropped as harness-only behaviour:
+  Vision fallback inside the pipeline (it lives in `OCRService`, covered by `services/ocr/test_fallback.py`),
+  a `RetryService` wrapper around parsing, validation retries routed by stage, merchant/currency fields
+  that the real `Receipt` doesn't have
+- Deviation from the plan order: the `Processor` redesign (Phase 3 territory) was done together
+  with the harness rewire, because the harness can only drive a coherent pipeline
 
 Plan:
 
@@ -163,16 +180,29 @@ Critical / high:
 - [ ] `receipts.receipt_hash` is unique across all users (`models.py:69`): the same image from
       two users collides
 - [ ] Reuse services across images instead of building new ones per image in `process_single_image`
-- [ ] `Processor` has no real validator (`ValidationService` lacks `validate_receipt`), so an inline
-      always-valid stub runs instead; its parse retry never fires because `parse_text` never raises
+- [x] `Processor` rewritten as the one real pipeline: dedup by image hash → OCR (3 attempts) →
+      `parse_with_validation_driven_retry` → `ValidationService.validate_receipt` (new: accept / partial /
+      reject) → persist (retries only transient DB errors). Removed the always-valid stub, the
+      `RetryService` wrapper around parsing (nested retries), `InMemoryRepository`, the persistence
+      gateway / duplicate detector / data mapper
+- [x] A reply with no items or total (`{}`, or the prompt's own "nothing found" JSON) validated as a
+      `Receipt`, so the parser called it valid and never retried; now an `empty` failure that goes
+      straight to Vision re-OCR when OCR quality is low
+- [x] Partial saves crashed on odd JSON types (e.g. merchant `[None]`); merchant must be a string, the
+      partial check needs real items or a numeric total. Found by the new pipeline property test
+- [x] Engine cache (commit B) could deadlock: `get_session_factory` held a non-reentrant lock while
+      calling `get_engine` for a URL not seen yet. Now an `RLock`, with a regression test
+- [x] Every SQLAlchemy error was wrapped as `DatabaseConnectionError` (so programming errors were
+      retried as "transient"); now connection/lock → `DatabaseConnectionError`, integrity →
+      `DataIntegrityError`, other → `StorageError`
 
 Medium / cleanup:
 
 - [ ] Hashing a missing file silently hashes the path string instead (`core/hashing.py`)
 - [ ] `switch_user` puts the email into `user_id`; the repository expects a UUID
-- [ ] Processor retries DB writes on any `Exception` (risk of non-idempotent writes)
-- [ ] Nested retries: processor `RetryService` wraps `parse_text` and the parser has its own chain
-- [ ] Inconsistent `validate()` / `validate_receipt()` call in the processor's retry branch
+- [x] Processor retried DB writes on any `Exception`; now only transient errors, and saves are idempotent
+- [x] Nested retries: the processor no longer wraps parsing in `RetryService`
+- [x] Inconsistent `validate()` / `validate_receipt()` calls: the processor only uses `validate_receipt`
 - [ ] `RetryService(max_retries=N)` means N total attempts, not N retries: rename or change
       the semantics (a property test had the wrong assumption)
 - [ ] Migrations still use `sys.path.append` and import a nonexistent `database_models` module

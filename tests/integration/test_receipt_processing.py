@@ -1,7 +1,7 @@
 from pathlib import Path
 from api_response import APIResponse
 from domain.models.receipt import Receipt
-from pipeline.processor import ReceiptProcessor
+from pipeline.processor import PipelineStatus, Processor
 from services.batch_service import BatchProcessingService
 from image_processing import VisionProcessor
 from domain.parsing.receipt_parser import ReceiptParser
@@ -20,7 +20,7 @@ def _build_receipt(date: str, items: list[dict], total: float, input_tokens: int
     }
 
 
-def test_receipt_processor_process_directly_returns_expected_receipt_and_token_usage(monkeypatch, tmp_path: Path):
+def test_processor_returns_expected_receipt_and_token_usage(monkeypatch, tmp_path: Path):
     image_path = tmp_path / "receipt.png"
     image_path.write_bytes(b"fake-image-bytes")
 
@@ -73,22 +73,14 @@ def test_receipt_processor_process_directly_returns_expected_receipt_and_token_u
         fake_parse_text,
     )
 
-    processor = ReceiptProcessor()
-    result = processor.process_directly(str(image_path))
+    processor = Processor()
+    result = processor.process(str(image_path))
 
-    assert result.status == "success"
-    assert result.data == {
-        "image_path": str(image_path),
-        "ocr_text": expected_ocr,
-        "parsed_receipt": expected_receipt,
-    }
-    assert processor.token_usage.to_dict() == {
-        "input_tokens": 120,
-        "output_tokens": 45,
-        "total_tokens": 165,
-        "estimated_cost": 0.045,
-        "model_name": "gpt-4o-mini",
-    }
+    assert result.status == PipelineStatus.SUCCESS
+    assert result.ocr_text == expected_ocr
+    assert result.receipt_data == {k: v for k, v in expected_receipt.items() if k != "_token_usage"}
+    assert (result.token_usage.input_tokens, result.token_usage.output_tokens) == (120, 45)
+    assert result.ocr_method == "test"
 
 
 def test_process_batch_images_aggregates_stubbed_token_usage(monkeypatch, tmp_path: Path):

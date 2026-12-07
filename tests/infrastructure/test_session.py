@@ -36,3 +36,25 @@ def test_close_all_sessions_disposes_and_forgets_engines(tmp_path):
     db_session.close_all_sessions()
 
     assert db_session.get_engine(url) is not engine
+
+
+def test_programming_errors_are_not_reported_as_connection_errors(tmp_path):
+    import pytest
+    from sqlalchemy import text
+    from core.exceptions import DatabaseConnectionError, StorageError
+
+    url = f"sqlite:///{tmp_path / 'a.db'}"
+    with pytest.raises(StorageError) as excinfo:
+        with db_session.get_session(url) as session:
+            session.execute(text("SELECT :p"), {"p": [1, 2]})
+
+    assert not isinstance(excinfo.value, DatabaseConnectionError)
+
+
+def test_first_use_of_a_url_can_be_a_session(tmp_path):
+    """Regression: get_session_factory held a non-reentrant lock while creating the engine."""
+    from sqlalchemy import text
+
+    url = f"sqlite:///{tmp_path / 'fresh.db'}"
+    with db_session.get_session(url) as session:
+        assert session.execute(text("SELECT 1")).scalar() == 1

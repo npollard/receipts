@@ -229,8 +229,9 @@ def parse_receipt_date(date_value: Any) -> Optional[date]:
 def extract_merchant_name(ocr_text: str, parsed_data: Dict[str, Any]) -> Optional[str]:
     """Extract merchant name from OCR text or parsed data"""
     # Try to get from parsed data first
-    if parsed_data and 'merchant' in parsed_data:
-        return parsed_data['merchant'][:255] if parsed_data['merchant'] else None
+    merchant = parsed_data.get('merchant') if isinstance(parsed_data, dict) else None
+    if isinstance(merchant, str) and merchant.strip():
+        return merchant.strip()[:255]
 
     # Simple extraction from OCR text (first line before first item)
     if ocr_text:

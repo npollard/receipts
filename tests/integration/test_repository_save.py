@@ -114,3 +114,13 @@ def test_partial_receipt_is_saved_with_raw_data_and_no_items(repository, db_url,
         assert receipt.retry_count == 2
         assert "does not match" in receipt.processing_error
         assert session.query(OrmReceiptItem).count() == 0
+
+
+def test_partial_with_odd_json_types_still_saves(repository, image_path):
+    raw = {"merchant": [None], "total": [], "date": 20260115, "items": [{"description": "Milk", "price": "x"}]}
+
+    dto, outcome = repository.save_receipt(image_path, "MILK", None, status="partial", raw_data=raw)
+
+    assert outcome == "created"
+    assert dto.merchant_name == "MILK"  # falls back to the first OCR line
+    assert dto.total_amount is None

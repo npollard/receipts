@@ -138,3 +138,49 @@ def test_llm_exception_never_raises():
 
     assert result.valid is False
     assert "API down" in result.error
+
+
+class _LowQualityOCR:
+    def __init__(self, vision_text):
+        self.vision_text = vision_text
+        self.vision_calls = 0
+
+    def score_ocr_quality(self, text):
+        return 0.1
+
+    def extract_text(self, image_path, use_vision_fallback=False):
+        self.vision_calls += 1
+        return self.vision_text
+
+
+def test_empty_extraction_is_not_valid():
+    parser = ReceiptParser(llm=ScriptedLLM({"date": None, "total": None, "items": []}))
+
+    result = parser.parse_text(OCR_TEXT)
+
+    assert result.valid is False
+    assert result.parsed is None
+    assert result.error.startswith("No receipt data extracted")
+
+
+def test_empty_extraction_from_low_quality_ocr_goes_straight_to_vision():
+    ocr = _LowQualityOCR(vision_text=OCR_TEXT)
+    llm = ScriptedLLM({"date": None, "total": None, "items": []}, _receipt(5.99, 3.49, 2.50))
+    parser = ReceiptParser(llm=llm, ocr_service=ocr)
+
+    result = parser.parse_with_validation_driven_retry("M1LK ?? T0T", image_path="receipt.jpg")
+
+    assert result.valid is True
+    assert result.retries == ["OCR_FALLBACK"]
+    assert ocr.vision_calls == 1
+
+
+def test_empty_extraction_from_good_ocr_is_not_retried():
+    llm = ScriptedLLM({"date": None, "total": None, "items": []})
+    parser = ReceiptParser(llm=llm)
+
+    result = parser.parse_with_validation_driven_retry(OCR_TEXT)
+
+    assert result.valid is False
+    assert result.retries == []
+    assert len(llm.prompts) == 1

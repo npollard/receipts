@@ -20,13 +20,10 @@ from dotenv import load_dotenv
 from typing import List, Dict, Any
 
 from pipeline.processor import (
-    ReceiptProcessor,
     validate_and_get_image_files,
     save_token_usage_to_persistence,
     print_usage_summary
 )
-from image_processing import VisionProcessor
-from domain.parsing.receipt_parser import ReceiptParser
 from services.batch_service import BatchProcessingService
 from services.token_service import TokenUsageService
 from infrastructure.database import DatabaseManager
@@ -67,25 +64,6 @@ def main():
         db_manager = DatabaseManager()
         db_manager.create_tables()
         logger.debug(f"Database initialized: {db_manager.database_path or DATABASE_URL}")
-
-    # Initialize processor with database support and dependency injection
-    image_processor = VisionProcessor()
-    ocr_service = image_processor.ocr_service  # Reuse same OCR instance
-    receipt_parser = ReceiptParser(ocr_service=ocr_service)
-    processor = ReceiptProcessor(
-        image_processor=image_processor,
-        receipt_parser=receipt_parser,
-        db_manager=db_manager
-    )
-
-    # Set user if specified
-    if args.user_email and db_manager:
-        processor.switch_user(args.user_email)
-        user_context = processor.get_user_context()
-        logger.info(f"Processing as user: {user_context['email']} ({user_context['user_id']})")
-    elif db_manager:
-        user_context = processor.get_user_context()
-        logger.info(f"Processing as default user: {user_context['email']} ({user_context['user_id']})")
 
     # Process all images in imgs directory
     imgs_dir = Path('imgs')

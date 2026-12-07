@@ -20,12 +20,22 @@ def has_meaningful_receipt_data(parsed_data: dict) -> bool:
     Business rule: A receipt must have at least one item and a total
     to be considered valid/meaningful.
     """
-    return (
+    return bool(
         parsed_data and
         parsed_data.get('items') and
         len(parsed_data.get('items', [])) > 0 and
         parsed_data.get('total') is not None
     )
+
+
+def _is_number(value) -> bool:
+    if isinstance(value, bool) or value is None:
+        return False
+    try:
+        Decimal(str(value))
+        return True
+    except Exception:
+        return False
 
 
 @dataclass
@@ -66,8 +76,10 @@ class ValidationService:
                 errors=errors + ["Receipt needs at least one item and a total"],
             )
 
-        raw = parsing_result.raw_data or {}
-        has_some_data = bool(raw.get("items")) or raw.get("total") is not None
+        raw = parsing_result.raw_data if isinstance(parsing_result.raw_data, dict) else {}
+        items = raw.get("items")
+        has_items = isinstance(items, list) and any(isinstance(item, dict) for item in items)
+        has_some_data = has_items or _is_number(raw.get("total"))
         return ReceiptValidation(is_valid=False, preserve_partial=has_some_data, errors=errors)
 
     def validate_response_content(self, response) -> APIResponse:

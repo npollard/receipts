@@ -10,12 +10,37 @@ from prompts.retry_prompts import get_llm_fix_prompt, get_rag_prompt, get_vision
 from tracking import TokenUsage, extract_token_usage
 
 
+EMPTY_EXTRACTION = "No receipt data extracted (needs at least one item and a total)"
+
+
 def receipt_from_validated(data: Dict[str, Any]):
     """Build a Receipt from validate_with_pydantic's success payload."""
     from domain.models.receipt import Receipt
 
     payload = {key: value for key, value in data.items() if key != "_token_usage"}
     return Receipt(**payload)
+
+
+def accept_validated(result: ParsingResult, data: Dict[str, Any]) -> ParsingResult:
+    """Fill `result` from a payload that passed Pydantic validation.
+
+    A schema-valid reply with no items or no total (e.g. the model's "nothing found"
+    answer) is not a usable receipt: it is reported as an EMPTY_EXTRACTION failure so
+    the retry logic can try a better OCR source.
+    """
+    from domain.validation.validation_service import has_meaningful_receipt_data
+
+    receipt = receipt_from_validated(data)
+    result.raw_data = receipt.to_plain_dict()
+    if has_meaningful_receipt_data(result.raw_data):
+        result.parsed = receipt
+        result.valid = True
+        result.error = None
+    else:
+        result.parsed = None
+        result.valid = False
+        result.error = EMPTY_EXTRACTION
+    return result
 
 
 class ParserRetryStrategies:
@@ -42,7 +67,9 @@ class ParserRetryStrategies:
         total_mismatch_pattern = r"Total ([\d.,]+) does not match sum of items ([\d.,]+)"
         match = re.search(total_mismatch_pattern, error_message)
 
-        if match:
+        if error_message.startswith(EMPTY_EXTRACTION) or EMPTY_EXTRACTION in error_message:
+            severity = "empty"
+        elif match:
             try:
                 total = Decimal(match.group(1).replace(",", "."))
                 items_sum = Decimal(match.group(2).replace(",", "."))
@@ -158,9 +185,9 @@ class ParserRetryStrategies:
                 result.error = f"{validation_failure_prefix}: {validated_response.error}"
                 return result
 
-            result.parsed = receipt_from_validated(validated_response.data)
-            result.raw_data = result.parsed.to_plain_dict()
-            result.valid = True
+            accept_validated(result, validated_response.data)
+            if not result.valid:
+                result.error = f"{validation_failure_prefix}: {result.error}"
             return result
 
         except Exception as e:

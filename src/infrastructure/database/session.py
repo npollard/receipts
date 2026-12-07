@@ -12,17 +12,17 @@ from typing import Dict, Generator, Optional
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import sessionmaker, Session
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DisconnectionError, IntegrityError, OperationalError, SQLAlchemyError
 
 from config import DATABASE_URL
-from core.exceptions import DatabaseConnectionError
+from core.exceptions import DatabaseConnectionError, DataIntegrityError, StorageError
 
 logger = logging.getLogger(__name__)
 
 
 _engines: Dict[str, Engine] = {}
 _session_factories: Dict[str, sessionmaker] = {}
-_lock = threading.Lock()
+_lock = threading.RLock()  # re-entrant: get_session_factory holds it while calling get_engine
 
 
 def get_engine(database_url: Optional[str] = None) -> Engine:
@@ -80,10 +80,19 @@ def get_session(database_url: Optional[str] = None) -> Generator[Session, None, 
         yield session
         session.commit()
         logger.debug("Session committed successfully")
-    except SQLAlchemyError as e:
+    except (OperationalError, DisconnectionError) as e:
+        # Connection problems and locked SQLite files: worth retrying
         session.rollback()
         logger.error(f"Database transaction rolled back: {e}")
         raise DatabaseConnectionError(f"Database transaction failed: {str(e)}")
+    except IntegrityError as e:
+        session.rollback()
+        logger.error(f"Database transaction rolled back: {e}")
+        raise DataIntegrityError(f"Database integrity error: {str(e)}")
+    except SQLAlchemyError as e:
+        session.rollback()
+        logger.error(f"Database transaction rolled back: {e}")
+        raise StorageError(f"Database transaction failed: {str(e)}")
     except Exception as e:
         session.rollback()
         logger.error(f"Transaction failed and rolled back: {e}")

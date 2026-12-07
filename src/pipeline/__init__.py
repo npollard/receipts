@@ -1,25 +1,23 @@
 """Pipeline module for receipt processing"""
 
 from .processor import (
+    PipelineResult,
+    PipelineStatus,
+    Processor,
     ReceiptProcessor,
-    process_receipt,
-    process_single_image,
-    validate_and_get_image_files,
-    print_processing_result,
-    print_batch_summary,
-    print_token_usage_summary,
+    TraceEntry,
+    print_usage_summary,
     save_token_usage_to_persistence,
-    print_usage_summary
+    validate_and_get_image_files,
 )
 
 __all__ = [
-    'ReceiptProcessor',
-    'process_receipt',
-    'process_single_image',
-    'validate_and_get_image_files',
-    'print_processing_result',
-    'print_batch_summary',
-    'print_token_usage_summary',
-    'save_token_usage_to_persistence',
-    'print_usage_summary'
+    "PipelineResult",
+    "PipelineStatus",
+    "Processor",
+    "ReceiptProcessor",
+    "TraceEntry",
+    "print_usage_summary",
+    "save_token_usage_to_persistence",
+    "validate_and_get_image_files",
 ]
