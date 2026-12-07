@@ -17,12 +17,11 @@ class UserRepository:
     """Repository for user database operations"""
 
     def __init__(self, database_url: Optional[str] = None):
-        # database_url kept for backward compatibility but ignored
-        pass
+        self.database_url = database_url
 
     def get_user_by_email(self, email: str) -> Optional[UserDTO]:
         """Get user by email"""
-        with get_read_session() as session:
+        with get_read_session(self.database_url) as session:
             user = session.query(User).filter(User.email == email).first()
             if user:
                 return user_to_dto(user)
@@ -31,7 +30,7 @@ class UserRepository:
     def get_user_by_id(self, user_id: UUID) -> Optional[UserDTO]:
         """Get user by ID"""
         user_id_for_db = handle_uuid_for_db(user_id)
-        with get_read_session() as session:
+        with get_read_session(self.database_url) as session:
             user = session.query(User).filter(User.id == user_id_for_db).first()
             if user:
                 return user_to_dto(user)
@@ -39,7 +38,7 @@ class UserRepository:
 
     def create_user(self, email: str) -> UserDTO:
         """Create a new user"""
-        with get_session() as session:
+        with get_session(self.database_url) as session:
             user = User(email=email)
             session.add(user)
             session.flush()  # Get ID, commit handled by context
@@ -56,7 +55,7 @@ class UserRepository:
     def update_user(self, user_id: UUID, **kwargs) -> Optional[UserDTO]:
         """Update user attributes"""
         user_id_for_db = handle_uuid_for_db(user_id)
-        with get_session() as session:
+        with get_session(self.database_url) as session:
             user = session.query(User).filter(User.id == user_id_for_db).first()
             if not user:
                 return None
@@ -70,7 +69,7 @@ class UserRepository:
     def delete_user(self, user_id: UUID) -> bool:
         """Delete a user and all their receipts"""
         user_id_for_db = handle_uuid_for_db(user_id)
-        with get_session() as session:
+        with get_session(self.database_url) as session:
             user = session.query(User).filter(User.id == user_id_for_db).first()
             if not user:
                 return False

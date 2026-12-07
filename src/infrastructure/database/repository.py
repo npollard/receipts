@@ -238,7 +238,7 @@ class ReceiptRepository:
             try:
                 existing_receipt = idempotency_helper.get_existing_receipt_for_update(
                     self._user_id_for_db, image_path,
-                    parsed_response.data.model_dump() if parsed_response.success and parsed_response.data else None
+                    parsed_response.data.model_dump(mode="json") if parsed_response.success and parsed_response.data else None
                 )
             except Exception as e:
                 raise IdempotencyError(f"Failed to check for existing receipt: {str(e)}")
@@ -261,7 +261,7 @@ class ReceiptRepository:
                 'receipt_hash': receipt_hash,
                 'status': 'success' if parsed_response.success else 'failed',
                 'raw_ocr_text': ocr_text,
-                'ocr_confidence': Decimal(str(ocr_confidence)) if ocr_confidence else None,
+                'ocr_confidence': Decimal(str(ocr_confidence)) if ocr_confidence is not None else None,
                 'processing_started_at': datetime.utcnow(),
                 'processing_completed_at': datetime.utcnow(),
                 'input_tokens': input_tokens,
@@ -274,9 +274,11 @@ class ReceiptRepository:
             if parsed_response.success and parsed_response.data:
                 receipt_model = parsed_response.data
                 try:
+                    receipt_dict = receipt_model.model_dump(mode="json")
                     receipt_data['receipt_date'] = parse_receipt_date(receipt_model.date)
                     receipt_data['total_amount'] = receipt_model.total
-                    receipt_data['merchant_name'] = extract_merchant_name(receipt_model.merchant)
+                    receipt_data['merchant_name'] = extract_merchant_name(ocr_text, receipt_dict)
+                    receipt_data['receipt_data_hash'] = calculate_receipt_data_hash(receipt_dict)
                 except Exception as e:
                     raise DataIntegrityError(f"Failed to extract receipt data: {str(e)}")
 
@@ -304,38 +306,19 @@ class ReceiptRepository:
             return receipt_to_dto(receipt), "created"
 
     def _save_receipt_items(self, session, receipt_id: UUID, items: List[ReceiptItemModel]):
-        """Save receipt items with proper error handling"""
-        try:
-            for item in items:
-                # Validate item data
-                if not item.name:
-                    raise DataIntegrityError("Receipt item name is required")
+        """Save receipt line items for a receipt."""
+        from .mappers import domain_item_to_orm
 
-                if item.price is not None and item.price < 0:
-                    raise DataIntegrityError(f"Invalid item price: {item.price}")
+        for line_number, item in enumerate(items, start=1):
+            if not item.description:
+                raise DataIntegrityError("Receipt item description is required")
 
-                item_data = {
-                    'receipt_id': receipt_id,
-                    'name': item.name,
-                    'price': item.price,
-                    'quantity': item.quantity or 1
-                }
-
-                try:
-                    receipt_item = ReceiptItem(**item_data)
-                    session.add(receipt_item)
-                except IntegrityError as e:
-                    raise DataIntegrityError(f"Data integrity error creating receipt item: {str(e)}")
-                except SQLAlchemyError as e:
-                    raise DatabaseConnectionError(f"Database error creating receipt item: {str(e)}")
-                except Exception as e:
-                    raise StorageError(f"Unexpected error creating receipt item: {str(e)}")
-
-        except (DataIntegrityError, DatabaseConnectionError, StorageError):
-            # Re-raise specific exceptions
-            raise
-        except Exception as e:
-            raise StorageError(f"Unexpected error in _save_receipt_items: {str(e)}")
+            orm_item = domain_item_to_orm(item, line_number=line_number)
+            orm_item.receipt_id = receipt_id
+            try:
+                session.add(orm_item)
+            except SQLAlchemyError as e:
+                raise DatabaseConnectionError(f"Database error creating receipt item: {str(e)}")
 
     def create_pending_receipt(self, image_path: str, ocr_text: str, ocr_confidence: Optional[float] = None) -> ReceiptDTO:
         """Create a new receipt record in pending status"""
@@ -348,7 +331,7 @@ class ReceiptRepository:
                 'receipt_hash': receipt_hash,
                 'status': 'pending',
                 'raw_ocr_text': ocr_text,
-                'ocr_confidence': Decimal(str(ocr_confidence)) if ocr_confidence else None,
+                'ocr_confidence': Decimal(str(ocr_confidence)) if ocr_confidence is not None else None,
                 'processing_started_at': datetime.utcnow(),
             }
 
@@ -402,7 +385,7 @@ class ReceiptRepository:
                 # Normalize input safely
                 data = parsed_response.data
                 if hasattr(data, 'model_dump'):
-                    data_dict = data.model_dump()
+                    data_dict = data.model_dump(mode="json")
                 elif isinstance(data, dict):
                     data_dict = data
                 else:
@@ -410,7 +393,6 @@ class ReceiptRepository:
 
                 # ALWAYS compute hash
                 receipt.receipt_data_hash = calculate_receipt_data_hash(data_dict)
-                print(f"HASH: {receipt.receipt_data_hash}")
 
                 # Update receipt fields from parsed data
                 if data:
@@ -418,8 +400,7 @@ class ReceiptRepository:
                         receipt.receipt_date = parse_receipt_date(data.date)
                     if hasattr(data, 'total'):
                         receipt.total_amount = data.total
-                    if hasattr(data, 'merchant'):
-                        receipt.merchant_name = extract_merchant_name(data.merchant)
+                    receipt.merchant_name = extract_merchant_name(receipt.raw_ocr_text, data_dict)
 
                 # Ensure changes are flushed and refreshed
                 session.flush()

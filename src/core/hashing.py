@@ -71,7 +71,7 @@ def calculate_receipt_data_hash(receipt_data: Dict[str, Any]) -> str:
     # Create a normalized representation of receipt data for hashing
     normalized_data = {
         'date': receipt_data.get('date'),
-        'total': receipt_data.get('total'),
+        'total': float(receipt_data['total']) if receipt_data.get('total') is not None else None,
         'merchant': receipt_data.get('merchant', ''),
         'items': []
     }
