@@ -8,7 +8,7 @@ from PIL import Image
 from domain.models.receipt import Receipt
 from infrastructure.database import ReceiptRepository, UserRepository
 from infrastructure.database.models import Receipt as OrmReceipt, ReceiptItem as OrmReceiptItem
-from infrastructure.database.session import create_tables, get_read_session
+from infrastructure.database.session import create_tables, get_read_session, get_session
 
 
 @pytest.fixture
@@ -144,3 +144,42 @@ def test_usage_totals_sum_this_users_receipts_only(repository, db_url, image_pat
     assert totals["by_status"] == {"success": 1, "partial": 1}
     assert (totals["input_tokens"], totals["output_tokens"], totals["total_tokens"]) == (150, 25, 175)
     assert totals["estimated_cost"] == Decimal("0.000027")
+
+
+def test_same_content_from_another_photo_is_a_duplicate(repository, image_path, tmp_path):
+    first, _ = repository.save_receipt(image_path, "MILK", _parsed_receipt())
+    other = tmp_path / "other.png"
+    other.write_bytes(b"different photo, same receipt")
+
+    second, outcome = repository.save_receipt(str(other), "MILK", _parsed_receipt())
+
+    assert outcome == "duplicate" and second.id == first.id
+
+
+def test_two_users_can_save_the_same_image(db_url, image_path):
+    users = UserRepository(db_url)
+    alice = ReceiptRepository(users.get_or_create_user("alice@example.com").id, db_url)
+    bob = ReceiptRepository(users.get_or_create_user("bob@example.com").id, db_url)
+
+    a, a_outcome = alice.save_receipt(image_path, "MILK", _parsed_receipt())
+    b, b_outcome = bob.save_receipt(image_path, "MILK", _parsed_receipt())
+
+    assert (a_outcome, b_outcome) == ("created", "created")
+    assert a.id != b.id
+    assert alice.save_receipt(image_path, "MILK", _parsed_receipt())[1] == "duplicate"
+
+
+def test_legacy_failed_row_does_not_block_and_is_replaced(repository, db_url, image_path):
+    from core.hashing import calculate_image_hash
+
+    image_hash = calculate_image_hash(image_path)
+    with get_session(db_url) as session:
+        session.add(OrmReceipt(user_id=str(repository.user_id), image_path=image_path,
+                               image_hash=image_hash, status="failed"))
+
+    assert repository.find_by_image_hash(image_hash) is None
+    dto, outcome = repository.save_receipt(image_path, "MILK", _parsed_receipt())
+
+    assert outcome == "created"
+    with get_read_session(db_url) as session:
+        assert [r.status for r in session.query(OrmReceipt).all()] == ["success"]

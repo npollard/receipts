@@ -194,11 +194,20 @@ Critical / high:
       without trying Vision, and `Processor` doesn't retry it (was: EasyOCR twice, then Vision, x3)
 - [x] Importing `ocr_service` after torch had started work crashed (`set_num_interop_threads`);
       both callers now use `config.runtime_config.limit_torch_threads`
-- [ ] Rewrite the SQLite branch of `migrations/add_idempotency_constraints.py` before anyone runs it:
-      it drops the tables, then restores rows with `?` placeholders that `text()` rejects, so
-      every row is skipped (data loss)
-- [ ] `receipts.receipt_hash` is unique across all users (`models.py:69`): the same image from
-      two users collides
+- [x] Migrations replaced by one script, `migrations/migrate_schema.py` (SQLite): backs the file up
+      (`<name>.backup-YYYYMMDD.db`, via the sqlite backup API), then in one transaction rebuilds
+      users / receipts / line_items from `models.py` copying shared columns, keeps only
+      success/partial receipts (newest per user+image), recomputes `estimated_cost` at per-1M
+      prices, drops old indexes / triggers / `receipt_items`, checks foreign keys and the result
+      schema before COMMIT. No-op on a current DB; `--dry-run`; refuses Postgres. The three old
+      scripts (data-losing SQLite branch, `sys.path` hacks, nonexistent `database_models` import)
+      are deleted. Tests: `tests/migrations/test_migrate_schema.py` (legacy layout, previous model
+      layout, idempotency, dry run, app works afterwards)
+- [x] Duplicate-image key is per user: `receipt_hash` (globally unique) dropped; `image_hash` with
+      `UNIQUE (user_id, image_hash)`. Lookups ignore legacy failed/pending rows, and a new result
+      replaces such a row. Removed the unused pending → success / failure repository flow
+      (`create_pending_receipt`, `update_receipt_success`, `update_failure`,
+      `find_existing_receipt_by_image_hash`, `check_duplicate_receipt_data`)
 - [x] Services are built once per worker process (pool `initializer`) or once per sequential batch,
       not per image. Tests can inject a `Processor` (replaces `_process_with_fakes`)
 - [x] `Processor` rewritten as the one real pipeline: dedup by image hash → OCR (3 attempts) →
@@ -230,9 +239,9 @@ Medium / cleanup:
 - [x] Inconsistent `validate()` / `validate_receipt()` calls: the processor only uses `validate_receipt`
 - [ ] `RetryService(max_retries=N)` means N total attempts, not N retries: rename or change
       the semantics (a property test had the wrong assumption)
-- [ ] Migrations still use `sys.path.append` and import a nonexistent `database_models` module
-      (fold into the migration rewrite)
-- [ ] Prune about 30 redundant indexes on `receipts` / `line_items`
+- [x] Migrations' `sys.path.append` / nonexistent `database_models` import: scripts deleted (see above)
+- [x] Indexes pruned from ~35 to 5 named ones: receipts (user+image unique, user+data hash,
+      user+created, user+status), line_items (receipt_id). Users rely on the email UNIQUE
 - [x] `@tool` applied to instance methods: both are gone (`VisionProcessor` deleted)
 - [ ] Dead / "backward-compat" code: `DatabaseConnection`, `InMemoryRepository`, duplicate
       `process_single_image`, `parse_with_usage_tracking`, the old `print_*` helpers

@@ -75,7 +75,7 @@ def domain_to_orm(
     orm_receipt = OrmReceipt(
         user_id=user_id,
         image_path=image_path,
-        receipt_hash=image_hash,
+        image_hash=image_hash,
         receipt_date=receipt_date,
         total_amount=domain_receipt.total,
         status='success',

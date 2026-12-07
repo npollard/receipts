@@ -18,7 +18,6 @@ from core.exceptions import (
     StorageError, DatabaseConnectionError, DataIntegrityError,
     IdempotencyError
 )
-from api_response import APIResponse
 from domain.models.receipt import Receipt as ReceiptModel, ReceiptItem as ReceiptItemModel
 
 from .models import (
@@ -95,6 +94,11 @@ class DatabaseConnection:
         return get_session
 
 
+# Rows that count as saved. Older versions also stored "failed" / "pending" rows; those
+# never block reprocessing and are replaced when the image is processed again.
+SAVED_STATUSES = ("success", "partial")
+
+
 class ReceiptRepository:
     """Repository for receipt database operations"""
 
@@ -110,39 +114,10 @@ class ReceiptRepository:
         with get_read_session(self.database_url) as session:
             receipt = session.query(Receipt).filter(
                 Receipt.user_id == self._user_id_for_db,
-                Receipt.receipt_hash == image_hash,
+                Receipt.image_hash == image_hash,
+                Receipt.status.in_(SAVED_STATUSES),
             ).first()
             return receipt_to_dto(receipt) if receipt else None
-
-    def find_existing_receipt_by_image_hash(self, image_path: str) -> Optional[ReceiptDTO]:
-        """Check if receipt already exists by image hash"""
-        with get_read_session(self.database_url) as session:
-            receipt_hash = calculate_image_hash(image_path)
-            receipt = session.query(Receipt).filter(
-                Receipt.user_id == self._user_id_for_db,
-                Receipt.receipt_hash == receipt_hash
-            ).first()
-
-            if receipt:
-                logger.info(f"Found duplicate receipt by image hash: {receipt.id}")
-                from .mappers import receipt_to_dto
-                return receipt_to_dto(receipt)
-            return None
-
-    def check_duplicate_receipt_data(self, receipt_data: Dict[str, Any]) -> Optional[ReceiptDTO]:
-        """Check if receipt data already exists by data hash"""
-        with get_read_session(self.database_url) as session:
-            receipt_data_hash = calculate_receipt_data_hash(receipt_data)
-            receipt = session.query(Receipt).filter(
-                Receipt.user_id == self._user_id_for_db,
-                Receipt.receipt_data_hash == receipt_data_hash
-            ).first()
-
-            if receipt:
-                logger.info(f"Found duplicate receipt by data hash: {receipt.id}")
-                from .mappers import receipt_to_dto
-                return receipt_to_dto(receipt)
-            return None
 
     def save_receipt(
         self,
@@ -185,9 +160,13 @@ class ReceiptRepository:
         with get_session(self.database_url) as session:
             try:
                 query = session.query(Receipt).filter(Receipt.user_id == self._user_id_for_db)
-                existing = query.filter(Receipt.receipt_hash == image_hash).first()
+                same_image = query.filter(Receipt.image_hash == image_hash).first()
+                existing = same_image if same_image is not None and same_image.status in SAVED_STATUSES else None
                 if existing is None and data_hash:
-                    existing = query.filter(Receipt.receipt_data_hash == data_hash).first()
+                    existing = query.filter(
+                        Receipt.receipt_data_hash == data_hash,
+                        Receipt.status.in_(SAVED_STATUSES),
+                    ).first()
             except SQLAlchemyError as e:
                 raise IdempotencyError(f"Failed to check for existing receipt: {e}")
 
@@ -195,13 +174,17 @@ class ReceiptRepository:
                 logger.info(f"Returning existing receipt due to idempotency: {existing.id}")
                 return receipt_to_dto(existing), "duplicate"
 
+            if same_image is not None:
+                # A failed / pending row from an older version: this result replaces it
+                session.delete(same_image)
+                session.flush()
+
             content = receipt_dict if receipt_dict is not None else (raw_data or {})
             now = datetime.utcnow()
             row = {
                 'user_id': self._user_id_for_db,
                 'image_path': image_path,
                 'image_hash': image_hash,
-                'receipt_hash': image_hash,
                 'receipt_data_hash': data_hash,
                 'status': status,
                 'processing_status': status,
@@ -251,99 +234,6 @@ class ReceiptRepository:
                 session.add(orm_item)
             except SQLAlchemyError as e:
                 raise DatabaseConnectionError(f"Database error creating receipt item: {str(e)}")
-
-    def create_pending_receipt(self, image_path: str, ocr_text: str, ocr_confidence: Optional[float] = None) -> ReceiptDTO:
-        """Create a new receipt record in pending status"""
-        with get_session(self.database_url) as session:
-            receipt_hash = calculate_image_hash(image_path)
-
-            receipt_data = {
-                'user_id': self._user_id_for_db,
-                'image_path': image_path,
-                'receipt_hash': receipt_hash,
-                'status': 'pending',
-                'raw_ocr_text': ocr_text,
-                'ocr_confidence': Decimal(str(ocr_confidence)) if ocr_confidence is not None else None,
-                'processing_started_at': datetime.utcnow(),
-            }
-
-            receipt = Receipt(**receipt_data)
-            session.add(receipt)
-            session.flush()  # ID assigned here, commit by context manager
-
-            logger.info(f"Created pending receipt {receipt.id} for user {self.user_id}")
-
-            # Flush and refresh to ensure all fields are populated
-            session.flush()
-            session.refresh(receipt)
-
-            from .mappers import receipt_to_dto
-            return receipt_to_dto(receipt)
-
-    def update_failure(self, receipt_id: UUID, error_message: str):
-        """Update receipt status to failed with error message"""
-        receipt_id_for_db = handle_uuid_for_db(receipt_id)
-        with get_session(self.database_url) as session:
-            receipt = session.query(Receipt).filter(Receipt.id == receipt_id_for_db).first()
-            if receipt:
-                receipt.status = 'failed'
-                receipt.processing_error = error_message
-                receipt.processing_completed_at = datetime.utcnow()
-                logger.info(f"Updated receipt {receipt_id} to failed status")
-
-    def update_receipt_success(self, receipt_id: UUID, parsed_response: APIResponse,
-                               input_tokens: int = 0, output_tokens: int = 0,
-                               estimated_cost: Decimal = Decimal('0.000000')) -> ReceiptDTO:
-        """Update receipt with successful parsing results"""
-        receipt_id_for_db = handle_uuid_for_db(receipt_id)
-        with get_session(self.database_url) as session:
-            receipt = session.query(Receipt).filter(
-                Receipt.id == receipt_id_for_db,
-                Receipt.user_id == self._user_id_for_db
-            ).first()
-
-            if not receipt:
-                raise StorageError(f"Receipt {receipt_id} not found")
-
-            # Update receipt data
-            receipt.status = 'success'
-            receipt.processing_completed_at = datetime.utcnow()
-            receipt.input_tokens = input_tokens
-            receipt.output_tokens = output_tokens
-            receipt.estimated_cost = estimated_cost
-
-            # Calculate and store data hash for idempotency
-            if parsed_response.success:
-                # Normalize input safely
-                data = parsed_response.data
-                if hasattr(data, 'model_dump'):
-                    data_dict = data.model_dump(mode="json")
-                elif isinstance(data, dict):
-                    data_dict = data
-                else:
-                    data_dict = {}
-
-                # ALWAYS compute hash
-                receipt.receipt_data_hash = calculate_receipt_data_hash(data_dict)
-
-                # Update receipt fields from parsed data
-                if data:
-                    if hasattr(data, 'date'):
-                        receipt.receipt_date = parse_receipt_date(data.date)
-                    if hasattr(data, 'total'):
-                        receipt.total_amount = data.total
-                    receipt.merchant_name = extract_merchant_name(receipt.raw_ocr_text, data_dict)
-
-                # Ensure changes are flushed and refreshed
-                session.flush()
-                session.refresh(receipt)
-
-                from .mappers import receipt_to_dto
-                return receipt_to_dto(receipt)
-
-            # If not success, still return DTO
-            from .mappers import receipt_to_dto
-            return receipt_to_dto(receipt)
 
     def get_usage_totals(self) -> Dict[str, Any]:
         """This user's receipts by status, with summed token usage and estimated cost."""
