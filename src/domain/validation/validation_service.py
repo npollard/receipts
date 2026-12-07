@@ -1,7 +1,9 @@
 """Validation service for receipt data validation"""
 
 import json
+from dataclasses import dataclass, field
 from decimal import Decimal
+from typing import List
 from pydantic import ValidationError
 
 from domain.models.receipt import Receipt
@@ -10,6 +12,29 @@ from core.logging import get_validation_logger
 from core.exceptions import ValidationError as CustomValidationError
 
 logger = get_validation_logger(__name__)
+
+
+def has_meaningful_receipt_data(parsed_data: dict) -> bool:
+    """Check if parsed data contains meaningful receipt content.
+
+    Business rule: A receipt must have at least one item and a total
+    to be considered valid/meaningful.
+    """
+    return (
+        parsed_data and
+        parsed_data.get('items') and
+        len(parsed_data.get('items', [])) > 0 and
+        parsed_data.get('total') is not None
+    )
+
+
+@dataclass
+class ReceiptValidation:
+    """The pipeline's decision about a parse: accept, keep as partial, or reject."""
+
+    is_valid: bool
+    preserve_partial: bool = False
+    errors: List[str] = field(default_factory=list)
 
 
 def describe_validation_errors(error: ValidationError) -> str:
@@ -23,6 +48,27 @@ def describe_validation_errors(error: ValidationError) -> str:
 
 class ValidationService:
     """Service for validating receipt data and responses"""
+
+    def validate_receipt(self, parsing_result) -> ReceiptValidation:
+        """Decide what the pipeline does with a ParsingResult.
+
+        Valid: the parse validated and has at least one item and a total.
+        Partial: it did not validate, but the model returned some items or a total
+        worth keeping for review. Anything else is rejected.
+        """
+        errors = [parsing_result.error] if parsing_result.error else []
+
+        if parsing_result.valid and parsing_result.parsed is not None:
+            if has_meaningful_receipt_data(parsing_result.parsed.to_plain_dict()):
+                return ReceiptValidation(is_valid=True)
+            return ReceiptValidation(
+                is_valid=False,
+                errors=errors + ["Receipt needs at least one item and a total"],
+            )
+
+        raw = parsing_result.raw_data or {}
+        has_some_data = bool(raw.get("items")) or raw.get("total") is not None
+        return ReceiptValidation(is_valid=False, preserve_partial=has_some_data, errors=errors)
 
     def validate_response_content(self, response) -> APIResponse:
         """Validate and extract JSON content from response"""
