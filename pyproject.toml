@@ -7,6 +7,10 @@ requires-python = ">=3.10"
 requires = ["setuptools"]
 build-backend = "setuptools.build_meta"
 
+[tool.setuptools]
+# Top-level modules in src/ that are not inside a package; packages.find skips them.
+py-modules = ["api_response", "image_processing", "user_manager"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

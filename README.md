@@ -17,10 +17,10 @@ AI-powered receipt processing with production-grade LLM workflows—reliability,
 # Setup
 git clone <repository-url>
 cd receipts
-python3 -m venv .venv
+python3.11 -m venv .venv   # needs Python >= 3.10; .python-version pins 3.11.9 for pyenv
 source .venv/bin/activate
-pip install -r requirements.txt
-pip install -e .
+pip install -r requirements.txt        # or requirements-dev.txt for pytest + hypothesis
+pip install -e .                       # required: makes src/ importable
 
 # Configure
 export OPENAI_API_KEY="your-key-here"
@@ -61,6 +61,13 @@ ITEMS (3):
 - Bread .... $2.50
 
 TOKENS: 1670 | OCR: 245ms | Total: 1450ms
+```
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest -q
 ```
 
 ## Learn More

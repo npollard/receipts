@@ -14,14 +14,29 @@ Follow-ups once on 3.11 (separate changes):
 - [x] Move `pytest` out of `requirements.txt` into `requirements-dev.txt`
 - [x] Drop the `sys.path` hacks in `main.py`, `tests/conftest.py`, the integration tests and
       `batch_service.py`; the editable install (`pip install -e .`) now provides `src/`
+      (urllib3 / dev requirements / sys.path: 2fb5190)
 - [ ] `tests/property/test_parsing_properties.py` tests `_simulate_parse`, a stand-in defined in the
       test file, not `ReceiptParser`, and only one class defines it. Module is skipped for now:
       rewrite against the real parser with a fake LLM, or delete
       (deferred to the test suite audit)
-- [ ] `pyproject.toml` only discovers packages, so a non-editable install would likely miss the
-      top-level modules (`api_response`, `image_processing`, `user_manager`). Add `py-modules`
-      or move them into packages
-- [ ] Update README Quick Start: `pip install -r requirements-dev.txt` for development
+- [x] `pyproject.toml` only discovered packages, so a wheel shipped none of the top-level modules
+      (`api_response`, `image_processing`, `user_manager`): added `py-modules`, checked by
+      building a wheel and importing from an isolated install
+- [x] Update README Quick Start: `requirements-dev.txt`, a Tests section, and `python3.11 -m venv`
+      (a bare `python3` on macOS can be Apple's 3.9, which is how the old venv broke)
+
+## Overnight run (planned 2026-12-06)
+
+Scope: test suite audit, then fixes for all Critical / high and Medium items below.
+Decisions made beforehand:
+
+- Git: work on branch `overnight/audit-fixes`, one commit per fix; `master` untouched, no push
+- OCR: EasyOCR first, Vision fallback below quality 0.25, as the README describes
+  (EasyOCR is free and local; Vision is a paid OpenAI call per image)
+- Test harness: change `PipelineTestHarness.run()` to drive the real `Processor`, with fakes only at
+  the edges (OCR, LLM, DB)
+- Schema: per-user `receipt_hash` and index pruning ship with a migration, which is also run on the
+  local `receipts.db` (back it up first; its contents don't matter yet)
 
 ## Test suite audit (proposed 2026-12-06; not started)
 
