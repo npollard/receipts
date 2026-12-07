@@ -47,10 +47,10 @@ def test_llm_self_correction_invokes_model_and_tracks_retry():
 
     with patch(
         "domain.parsing.retry_strategies.validate_response_content",
-        return_value=APIResponse.success({"date": "2026-03-30", "total": 7.5, "items": []}),
+        return_value=APIResponse.success({"date": "2026-03-30", "total": 7.5, "items": [{"description": "Milk", "price": 7.5}]}),
     ), patch(
         "domain.parsing.retry_strategies.validate_with_pydantic",
-        return_value=APIResponse.success({"date": "2026-03-30", "total": 7.5, "items": []}),
+        return_value=APIResponse.success({"date": "2026-03-30", "total": 7.5, "items": [{"description": "Milk", "price": 7.5}]}),
     ):
         result = strategies.llm_self_correction_retry(
             "OCR text",
@@ -80,7 +80,8 @@ def test_rag_retry_uses_focused_context_and_tracks_retry():
         )
 
     assert result.valid is False
-    assert result.parsed == {"raw": True}
+    assert result.parsed is None
+    assert result.raw_data == {"raw": True}
     assert result.error == "RAG retry failed: bad json"
     assert retries == ["RAG_FOCUSED_CONTEXT"]
     sent_prompt = llm.invoke.call_args[0][0][1].content
@@ -107,10 +108,10 @@ def test_ocr_fallback_invokes_vision_ocr_then_model():
 
     with patch(
         "domain.parsing.retry_strategies.validate_response_content",
-        return_value=APIResponse.success({"date": "2026-03-30", "total": 9.0, "items": []}),
+        return_value=APIResponse.success({"date": "2026-03-30", "total": 9.0, "items": [{"description": "Cheese", "price": 9.0}]}),
     ), patch(
         "domain.parsing.retry_strategies.validate_with_pydantic",
-        return_value=APIResponse.success({"date": "2026-03-30", "total": 9.0, "items": []}),
+        return_value=APIResponse.success({"date": "2026-03-30", "total": 9.0, "items": [{"description": "Cheese", "price": 9.0}]}),
     ):
         result = strategies.ocr_fallback_retry("receipt.jpg", {"severity": "large"})
 

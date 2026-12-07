@@ -3,6 +3,7 @@ from typing import Dict, Any, Optional
 
 from contracts.interfaces import ReceiptParsingInterface
 from tracking import TokenUsage
+from domain.models.receipt import Receipt
 from domain.parsing.receipt_parser import ParsingResult
 
 
@@ -39,7 +40,8 @@ class FakeReceiptParser(ReceiptParsingInterface):
         else:
             # Copy result without _token_usage for parsed data
             parsed_data = {k: v for k, v in self.result.items() if k != "_token_usage"}
-            result.parsed = parsed_data
+            result.parsed = Receipt(**parsed_data)
+            result.raw_data = parsed_data
             result.valid = True
             result.error = None
 

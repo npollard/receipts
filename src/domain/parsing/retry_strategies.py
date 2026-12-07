@@ -10,6 +10,14 @@ from prompts.retry_prompts import get_llm_fix_prompt, get_rag_prompt, get_vision
 from tracking import TokenUsage, extract_token_usage
 
 
+def receipt_from_validated(data: Dict[str, Any]):
+    """Build a Receipt from validate_with_pydantic's success payload."""
+    from domain.models.receipt import Receipt
+
+    payload = {key: value for key, value in data.items() if key != "_token_usage"}
+    return Receipt(**payload)
+
+
 class ParserRetryStrategies:
     """Validation-driven parser retry strategies."""
 
@@ -135,11 +143,11 @@ class ParserRetryStrategies:
 
             parsed_response = validate_response_content(response)
             if parsed_response.status == "failed":
-                if parsed_response.data:
-                    result.parsed = parsed_response.data
+                result.raw_data = parsed_response.data or None
                 result.error = f"{parse_failure_prefix}: {parsed_response.error}"
                 return result
 
+            result.raw_data = parsed_response.data
             validated_response = validate_with_pydantic(
                 parsed_response.data,
                 input_tokens,
@@ -147,11 +155,11 @@ class ParserRetryStrategies:
             )
 
             if validated_response.status == "failed":
-                result.parsed = parsed_response.data
                 result.error = f"{validation_failure_prefix}: {validated_response.error}"
                 return result
 
-            result.parsed = validated_response.data
+            result.parsed = receipt_from_validated(validated_response.data)
+            result.raw_data = result.parsed.to_plain_dict()
             result.valid = True
             return result
 

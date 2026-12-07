@@ -12,6 +12,15 @@ from core.exceptions import ValidationError as CustomValidationError
 logger = get_validation_logger(__name__)
 
 
+def describe_validation_errors(error: ValidationError) -> str:
+    """One line per Pydantic error, e.g. 'total: Value error, Total 6.49 does not match ... [value_error]'."""
+    parts = []
+    for item in error.errors():
+        loc = ".".join(str(part) for part in item.get("loc", ())) or "receipt"
+        parts.append(f"{loc}: {item.get('msg', 'invalid')} [{item.get('type', 'unknown')}]")
+    return "; ".join(parts)
+
+
 class ValidationService:
     """Service for validating receipt data and responses"""
 
@@ -59,13 +68,12 @@ class ValidationService:
                 error_type = error.get('type', 'unknown')
                 logger.debug(f"  Error {i}: Field '{field}' - {message} (type: {error_type})")
 
-            # Return validation failure WITH the parsed data for preservation
-            logger.debug(f"Validation failed: {str(e)}")
-            logger.info(f"Preserving parsed data despite validation failure: {parsed_data}")
-            return APIResponse.failure("Validation failed", data=parsed_data)
+            # Return the real messages (the retry classifier reads them) with the
+            # parsed data, so callers can retry or keep a partial result
+            return APIResponse.failure(f"Validation failed: {describe_validation_errors(e)}", data=parsed_data)
         except Exception as e:
             logger.error(f"Unexpected error during validation: {str(e)}")
-            return APIResponse.failure("Validation failed", data=parsed_data)
+            return APIResponse.failure(f"Validation failed: {e}", data=parsed_data)
 
     def handle_validation_error(self, e: ValidationError, parsed_data: dict, input_tokens: int, output_tokens: int) -> APIResponse:
         """Handle Pydantic validation errors with proper serialization"""

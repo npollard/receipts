@@ -116,6 +116,12 @@ Backlog item → test that would catch it (none existed for any of them):
 | No real validator in `Processor` | harness rewired to `Processor` with the real `ValidationService` |
 | Missing-file hash, `switch_user`, persist retry on any exception, `max_retries` naming | unit tests in the matching modules |
 
+Done so far (overnight):
+
+- `test_unified_parser.py` deleted (printed output and asserted that dead methods exist)
+- `test_idempotency.py` rewritten on a per-test temp DB: its `sys.modules` purge re-imported
+  `domain.models.receipt`, giving two `Receipt` classes and order-dependent `isinstance` failures
+
 Plan:
 
 - [x] Sort every test file (table above)
@@ -136,9 +142,14 @@ Critical / high:
       needs its own repository + user context
 - [ ] Make `save_token_usage_to_persistence` / `print_usage_summary` real (they are stubs, so
       `--usage-summary-only` prints "not implemented")
-- [ ] Error-driven retries never fire: `parse_text` replaces the real validation message with
-      `"Validation failed"`, so the classifier returns `unknown`. Also make `ParsingResult.parsed`
-      one type (dict vs `Receipt`; self-correction calls `.model_dump()` on a dict)
+- [x] Error-driven retries never fired: the real Pydantic message is now passed through
+      (`describe_validation_errors`), so the classifier sees "Total X does not match sum of items Y".
+      `ParsingResult.parsed` is always a `Receipt` (only when valid); the best invalid JSON is in
+      `raw_data`, and `retries` lists the strategies used. Removed the dead `parse_with_retry`,
+      `parse_with_usage_tracking`, `@tool parse_receipt_text` and helpers (`parse_with_retry` called
+      a `RetryService` method that doesn't exist). Tests: `tests/domain/parsing/test_validation_driven_retry.py`
+- [ ] Cost estimates are 1000x too high: `tracking/usage.py` treats OpenAI's per-1M-token prices
+      as per-1K (e.g. gpt-4o-mini $0.15 / $0.60). Fix with the token-usage work
 - [ ] Use one cached engine per DB URL in `session.py` (currently `create_engine` per session)
 - [ ] EasyOCR is never used: `VisionProcessor.extract_text` always calls the vision LLM, and the
       OCR breakdown reports `easyocr` anyway. Route through `OCRService` or update the README
@@ -164,7 +175,7 @@ Medium / cleanup:
 - [ ] Migrations still use `sys.path.append` and import a nonexistent `database_models` module
       (fold into the migration rewrite)
 - [ ] Prune about 30 redundant indexes on `receipts` / `line_items`
-- [ ] `@tool` applied to instance methods (`receipt_parser.py`, `image_processing.py`): these can't work as tools
+- [ ] `@tool` applied to instance methods (`image_processing.py`; the parser one is gone): these can't work as tools
 - [ ] Dead / "backward-compat" code: `DatabaseConnection`, `InMemoryRepository`, duplicate
       `process_single_image`, `parse_with_usage_tracking`, the old `print_*` helpers
 - [ ] Replace `datetime.utcnow()` (deprecated)

@@ -1,5 +1,6 @@
 from pathlib import Path
 from api_response import APIResponse
+from domain.models.receipt import Receipt
 from pipeline.processor import ReceiptProcessor
 from services.batch_service import BatchProcessingService
 from image_processing import VisionProcessor
@@ -43,7 +44,7 @@ def test_receipt_processor_process_directly_returns_expected_receipt_and_token_u
         assert text == expected_ocr
         from domain.parsing.receipt_parser import ParsingResult
         result = ParsingResult()
-        result.parsed = {k: v for k, v in expected_receipt.items() if k != "_token_usage"}
+        result.parsed = Receipt(**{k: v for k, v in expected_receipt.items() if k != "_token_usage"})
         result.valid = True
         result.error = None
         result.token_usage.add_usage(
@@ -129,7 +130,7 @@ def test_process_batch_images_aggregates_stubbed_token_usage(monkeypatch, tmp_pa
         from domain.parsing.receipt_parser import ParsingResult
         receipt_data = receipt_by_ocr[ocr_text]
         result = ParsingResult()
-        result.parsed = {k: v for k, v in receipt_data.items() if k != "_token_usage"}
+        result.parsed = Receipt(**{k: v for k, v in receipt_data.items() if k != "_token_usage"})
         result.valid = True
         result.error = None
         result.token_usage.add_usage(
@@ -191,7 +192,7 @@ def test_process_batch_images_tracks_only_successful_token_usage_when_one_parse_
         from domain.parsing.receipt_parser import ParsingResult
         if ocr_text == successful_ocr:
             result = ParsingResult()
-            result.parsed = {k: v for k, v in successful_receipt.items() if k != "_token_usage"}
+            result.parsed = Receipt(**{k: v for k, v in successful_receipt.items() if k != "_token_usage"})
             result.valid = True
             result.error = None
             result.token_usage.add_usage(

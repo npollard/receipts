@@ -49,3 +49,7 @@ class Receipt(BaseModel):
     def model_dump_json(self, **kwargs) -> str:
         """Custom JSON serialization that handles Decimal objects"""
         return json.dumps(self.model_dump(), cls=DecimalEncoder, **kwargs)
+
+    def to_plain_dict(self) -> dict:
+        """JSON-safe dict with money as floats (the shape the LLM returns)."""
+        return json.loads(self.model_dump_json())

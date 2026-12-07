@@ -283,7 +283,8 @@ class Processor:
         # Extract receipt data from ParsingResult if needed
         receipt_data = result.receipt_data if result.receipt_data else {}
         if hasattr(receipt_data, 'parsed'):
-            parsed_receipt = dict(receipt_data.parsed)  # Make a copy
+            parsed = receipt_data.parsed
+            parsed_receipt = parsed.to_plain_dict() if hasattr(parsed, 'to_plain_dict') else dict(parsed)
             # Add token_usage from ParsingResult if available
             if hasattr(receipt_data, 'token_usage'):
                 tu = receipt_data.token_usage

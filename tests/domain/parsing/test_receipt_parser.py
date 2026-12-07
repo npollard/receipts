@@ -93,7 +93,9 @@ def test_parse_text_pydantic_validation_failure():
         result = parser.parse_text(ocr_text)
 
         assert result.valid is False
-        assert "Validation failed" in result.error
+        assert result.parsed is None
+        assert result.error == "Validation error"
+        assert result.raw_data == {"date": "invalid-date", "total": "not-a-number", "items": []}
 
 
 def test_parse_text_api_exception():
@@ -105,31 +107,3 @@ def test_parse_text_api_exception():
 
     assert result.valid is False
     assert result.error is not None
-
-
-def test_parse_with_retry_success_on_first_attempt():
-    """Test parsing with retry service - success on first attempt"""
-    ocr_text = "MILK 4.50\nBREAD 3.00\nTOTAL 7.50"
-    expected_receipt = {"date": "2026-03-30", "total": 7.50, "items": [], "_token_usage": {"input_tokens": 100, "output_tokens": 50}}
-
-    parser = ReceiptParser(llm=_fake_llm())
-    token_usage = Mock()
-
-
-def test_get_token_usage_safely():
-    """Test safe token usage extraction"""
-    parser = ReceiptParser(llm=_fake_llm())
-
-    # Test with valid data
-    data_with_tokens = {"_token_usage": {"input_tokens": 100, "output_tokens": 50}}
-    result = parser._get_token_usage_safely(data_with_tokens, "input_tokens")
-    assert result == 100
-
-    # Test with missing data
-    result_none = parser._get_token_usage_safely(None, "input_tokens")
-    assert result_none == 0
-
-    # Test with missing token usage
-    data_no_tokens = {"items": []}
-    result_no_tokens = parser._get_token_usage_safely(data_no_tokens, "input_tokens")
-    assert result_no_tokens == 0

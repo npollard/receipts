@@ -100,12 +100,10 @@ def _get_observability_data(ocr_service) -> dict:
 
 
 def _convert_parsed_data(result):
-    """Convert parsing result to dict format."""
-    if result.parsed is None:
-        return {}
-    if isinstance(result.parsed, dict):
-        return result.parsed
-    return result.parsed.model_dump()
+    """Plain dict for display: the validated receipt, else the best invalid attempt."""
+    if result.parsed is not None:
+        return result.parsed.to_plain_dict()
+    return result.raw_data or {}
 
 
 
