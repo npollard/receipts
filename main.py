@@ -5,91 +5,92 @@
 # torch, numpy, or easyocr. This prevents hidden parallelism.
 # Requires the package to be installed (`pip install -e .`) so `src/` is importable.
 # =============================================================================
-# Import and enforce thread limits immediately
 from config.runtime_config import create_config_from_env, enforce_thread_limits
 
-# Create runtime config and enforce thread limits
 _runtime_config = create_config_from_env()
 enforce_thread_limits(_runtime_config)
 # =============================================================================
 
 import argparse
 import logging
+import sys
 from pathlib import Path
-from dotenv import load_dotenv
-from typing import List, Dict, Any
+from typing import Optional
 
-from pipeline.processor import (
-    validate_and_get_image_files,
-    save_token_usage_to_persistence,
-    print_usage_summary
-)
+from dotenv import load_dotenv
+
+from config import DATABASE_URL, DEFAULT_USER_EMAIL
+from core.logging import setup_logging
+from pipeline.processor import validate_and_get_image_files
 from services.batch_service import BatchProcessingService
 from services.token_service import TokenUsageService
-from infrastructure.database import DatabaseManager
-from config import DATABASE_URL, IS_TEST, app_config, get_runtime_config
 
-# Load environment variables
 load_dotenv()
-
-# Configure centralized logging
-from core.logging import setup_logging
 setup_logging(level="INFO")
 logger = logging.getLogger(__name__)
-
-# Log the runtime configuration
 logger.debug(_runtime_config.get_summary())
 
 
-def main():
-    """Main entry point"""
+def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description='Process receipt images using AI')
     parser.add_argument('--usage-summary-only', action='store_true',
-                       help='Show only persisted token usage summary without processing images')
+                        help="Show the user's saved token usage and cost, without processing images")
     parser.add_argument('--user-email', type=str, default=None,
-                       help='Specify user email for multi-user mode')
+                        help=f'Whose receipts these are (default: {DEFAULT_USER_EMAIL})')
     parser.add_argument('--no-db', action='store_true',
-                       help='Run without database persistence (backward compatibility)')
+                        help='Process without saving anything or checking for duplicates')
+    parser.add_argument('--imgs-dir', type=Path, default=Path('imgs'),
+                        help='Directory of receipt images (default: imgs)')
+    return parser.parse_args(argv)
 
-    args = parser.parse_args()
 
-    # Handle usage summary only request
+def resolve_user_id(email: Optional[str], database_url: str):
+    """Create the tables if needed and return the user's id (created on first use)."""
+    from infrastructure.database import UserRepository, create_tables
+
+    create_tables(database_url)
+    user = UserRepository(database_url).get_or_create_user(email or DEFAULT_USER_EMAIL)
+    logger.debug(f"Processing as {user.email} ({user.id})")
+    return user.id
+
+
+def print_saved_usage(user_id, database_url: str) -> None:
+    from infrastructure.database import ReceiptRepository
+
+    totals = ReceiptRepository(user_id, database_url).get_usage_totals()
+    print(TokenUsageService().format_usage_summary(totals, heading="SAVED USAGE (all runs)"))
+
+
+def main(argv=None, database_url: str = DATABASE_URL, runtime_config=None) -> int:
+    args = parse_args(argv)
+
     if args.usage_summary_only:
-        print_usage_summary(show_persisted=False)
-        return
+        if args.no_db:
+            print("--usage-summary-only reads saved receipts; it cannot be combined with --no-db")
+            return 2
+        print_saved_usage(resolve_user_id(args.user_email, database_url), database_url)
+        return 0
 
-    # Initialize database manager
-    db_manager = None
-    if not args.no_db:
-        db_manager = DatabaseManager()
-        db_manager.create_tables()
-        logger.debug(f"Database initialized: {db_manager.database_path or DATABASE_URL}")
+    user_id = None if args.no_db else resolve_user_id(args.user_email, database_url)
 
-    # Process all images in imgs directory
-    imgs_dir = Path('imgs')
-    image_files = validate_and_get_image_files(imgs_dir)
-
+    image_files = validate_and_get_image_files(args.imgs_dir)
     if not image_files:
-        return
+        print(f"No images found in {args.imgs_dir}")
+        return 0
 
-    # Process batch using controlled concurrency
-    # BatchProcessingService is the SINGLE layer controlling parallelism
-    batch_service = BatchProcessingService(runtime_config=_runtime_config)
-    successful, failed, token_usage, observability = batch_service.process_batch(image_files)
+    batch_service = BatchProcessingService(
+        runtime_config or _runtime_config,
+        database_url=database_url,
+        user_id=user_id,
+    )
+    _, failed, _, observability = batch_service.process_batch(image_files)
+    batch_service.print_batch_summary_clean(observability)
 
-    # Print clean batch summary
-    if observability:
-        batch_service.print_batch_summary_clean(observability)
+    if user_id is not None:
+        print_saved_usage(user_id, database_url)
 
-    # Use single TokenUsageService instance for persistence and summary
-    token_service = TokenUsageService()
-
-    # Save token usage to persistence
-    save_token_usage_to_persistence(token_usage, token_service=token_service)
-
-    # Print persisted usage summary (includes current batch)
-    print_usage_summary(show_persisted=True, token_service=token_service)
+    return 1 if failed and failed == observability.total_images else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

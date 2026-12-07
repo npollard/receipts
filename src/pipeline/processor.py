@@ -240,7 +240,7 @@ def _id_of(record: Any) -> Optional[str]:
 
 
 # -----------------------------------------------------------------------------
-# Helpers main.py still imports (replaced when main.py is wired to the pipeline)
+# Image discovery
 # -----------------------------------------------------------------------------
 
 def validate_and_get_image_files(paths):
@@ -273,17 +273,6 @@ def validate_and_get_image_files(paths):
 
     # Return list of strings for compatibility
     return [str(p) for p in image_files]
-
-
-def save_token_usage_to_persistence(*args, **kwargs):
-    """Stub for compatibility"""
-    # no-op
-    return None
-
-
-def print_usage_summary(*args, **kwargs):
-    """Stub for compatibility"""
-    print("Usage summary not implemented (stub)")
 
 
 # Alias for legacy imports

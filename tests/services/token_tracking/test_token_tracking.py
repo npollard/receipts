@@ -84,12 +84,20 @@ def test_token_usage_to_dict():
 def test_token_usage_get_estimated_cost():
     """Test getting estimated cost"""
     token_usage = TokenUsage()
-    token_usage.add_usage(1000, 500)  # 1K input, 0.5K output
+    token_usage.add_usage(1_000_000, 500_000)
 
     cost = token_usage.get_estimated_cost()
 
-    # Expected: (1000/1000 * 0.15) + (500/1000 * 0.60) = 0.15 + 0.30 = 0.45
-    assert abs(cost - 0.45) < 0.001
+    # gpt-4o-mini is priced per 1M tokens: 1M * $0.15 + 0.5M * $0.60 = $0.45
+    assert abs(cost - 0.45) < 1e-9
+
+
+def test_typical_receipt_costs_a_fraction_of_a_cent():
+    token_usage = TokenUsage()
+    token_usage.add_usage(1_000, 200)
+
+    # 1000 * 0.15e-6 + 200 * 0.60e-6 = $0.00027
+    assert abs(token_usage.get_estimated_cost() - 0.00027) < 1e-12
 
 
 def test_token_usage_service_extracts_usage_from_response_data():

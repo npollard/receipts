@@ -6,8 +6,6 @@ from .processor import (
     Processor,
     ReceiptProcessor,
     TraceEntry,
-    print_usage_summary,
-    save_token_usage_to_persistence,
     validate_and_get_image_files,
 )
 
@@ -17,7 +15,5 @@ __all__ = [
     "Processor",
     "ReceiptProcessor",
     "TraceEntry",
-    "print_usage_summary",
-    "save_token_usage_to_persistence",
     "validate_and_get_image_files",
 ]

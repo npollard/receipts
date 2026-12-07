@@ -124,3 +124,23 @@ def test_partial_with_odd_json_types_still_saves(repository, image_path):
     assert outcome == "created"
     assert dto.merchant_name == "MILK"  # falls back to the first OCR line
     assert dto.total_amount is None
+
+
+def test_usage_totals_sum_this_users_receipts_only(repository, db_url, image_path, tmp_path):
+    repository.save_receipt(image_path, "MILK", _parsed_receipt(), input_tokens=100, output_tokens=20,
+                            estimated_cost=Decimal("0.000027"))
+    other_image = tmp_path / "other.png"
+    other_image.write_bytes(b"other")
+    repository.save_receipt(str(other_image), "X", None, status="partial",
+                            raw_data={"total": 1.0, "items": []}, input_tokens=50, output_tokens=5)
+    someone_else = ReceiptRepository(UserRepository(db_url).get_or_create_user("b@example.com").id, db_url)
+    third_image = tmp_path / "third.png"
+    third_image.write_bytes(b"third")
+    someone_else.save_receipt(str(third_image), "MILK", _parsed_receipt(), input_tokens=999)
+
+    totals = repository.get_usage_totals()
+
+    assert totals["receipts"] == 2
+    assert totals["by_status"] == {"success": 1, "partial": 1}
+    assert (totals["input_tokens"], totals["output_tokens"], totals["total_tokens"]) == (150, 25, 175)
+    assert totals["estimated_cost"] == Decimal("0.000027")

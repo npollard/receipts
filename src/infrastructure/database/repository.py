@@ -345,6 +345,33 @@ class ReceiptRepository:
             from .mappers import receipt_to_dto
             return receipt_to_dto(receipt)
 
+    def get_usage_totals(self) -> Dict[str, Any]:
+        """This user's receipts by status, with summed token usage and estimated cost."""
+        from sqlalchemy import func
+
+        with get_read_session(self.database_url) as session:
+            rows = session.query(
+                Receipt.status,
+                func.count(Receipt.id),
+                func.coalesce(func.sum(Receipt.input_tokens), 0),
+                func.coalesce(func.sum(Receipt.output_tokens), 0),
+                func.coalesce(func.sum(Receipt.estimated_cost), 0),
+            ).filter(Receipt.user_id == self._user_id_for_db).group_by(Receipt.status).all()
+
+        totals: Dict[str, Any] = {
+            "receipts": 0, "by_status": {},
+            "input_tokens": 0, "output_tokens": 0, "total_tokens": 0,
+            "estimated_cost": Decimal("0"),
+        }
+        for status, count, input_tokens, output_tokens, cost in rows:
+            totals["by_status"][status] = count
+            totals["receipts"] += count
+            totals["input_tokens"] += int(input_tokens)
+            totals["output_tokens"] += int(output_tokens)
+            totals["estimated_cost"] += _as_decimal(cost) or Decimal("0")
+        totals["total_tokens"] = totals["input_tokens"] + totals["output_tokens"]
+        return totals
+
     def fetch_user_receipts(self, limit: int = 50, offset: int = 0,
                            order_by: str = 'created_at', order_dir: str = 'desc') -> List[ReceiptDTO]:
         """Fetch receipts for current user"""

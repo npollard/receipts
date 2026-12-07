@@ -136,6 +136,9 @@ Done so far (overnight):
   Vision fallback inside the pipeline (it lives in `OCRService`, covered by `services/ocr/test_fallback.py`),
   a `RetryService` wrapper around parsing, validation retries routed by stage, merchant/currency fields
   that the real `Receipt` doesn't have
+- With batch on the real pipeline (D), also deleted `integration/test_integrated_pipeline.py` (fake
+  vision processor + fake parser through `_process_with_fakes`) and the now-unused legacy fakes
+  (`tests/fakes/`, `tests/harness/fakes/`, `tests/harness/builders/`)
 - Deviation from the plan order: the `Processor` redesign (Phase 3 territory) was done together
   with the harness rewire, because the harness can only drive a coherent pipeline
 
@@ -154,23 +157,30 @@ Critical / high:
 - [x] Fix real-DB save: Decimal hashing, merchant extraction, line-item field mapping,
       store `receipt_data_hash`; `UserRepository` honours `database_url`
       (test: `tests/integration/test_repository_save.py`; 8cd56fb)
-- [ ] Connect `BatchProcessingService` to `Processor` so `main.py` actually persists and
-      checks duplicates (today the processor main.py builds is never used); each worker
-      needs its own repository + user context
-- [ ] Make `save_token_usage_to_persistence` / `print_usage_summary` real (they are stubs, so
-      `--usage-summary-only` prints "not implemented")
+- [x] `BatchProcessingService` runs every image through `Processor`, so `main.py` persists and
+      checks duplicates. `main.py` resolves the user from `--user-email` (default
+      `DEFAULT_USER_EMAIL`) via `UserRepository`; `--no-db` processes without saving; new
+      `--imgs-dir`. Exit code 1 only when every image failed. Batch summary now shows partial and
+      duplicate counts and this run's estimated cost. Tests: `tests/services/test_batch_service.py`,
+      `tests/integration/test_main.py` (end to end on temp SQLite, scripted OCR/LLM)
+- [x] Token usage summary is real: `ReceiptRepository.get_usage_totals()` sums this user's saved
+      receipts (count by status, tokens, cost); `--usage-summary-only` and the end of each run print
+      it. Removed the stubs (`save_token_usage_to_persistence`, `print_usage_summary`, the
+      always-zero `TokenUsageService.get_usage_summary`)
 - [x] Error-driven retries never fired: the real Pydantic message is now passed through
       (`describe_validation_errors`), so the classifier sees "Total X does not match sum of items Y".
       `ParsingResult.parsed` is always a `Receipt` (only when valid); the best invalid JSON is in
       `raw_data`, and `retries` lists the strategies used. Removed the dead `parse_with_retry`,
       `parse_with_usage_tracking`, `@tool parse_receipt_text` and helpers (`parse_with_retry` called
       a `RetryService` method that doesn't exist). Tests: `tests/domain/parsing/test_validation_driven_retry.py`
-- [ ] Cost estimates are 1000x too high: `tracking/usage.py` treats OpenAI's per-1M-token prices
-      as per-1K (e.g. gpt-4o-mini $0.15 / $0.60). Fix with the token-usage work
+- [x] Cost estimates were 1000x too high: prices are now per 1M tokens (`input_cost_per_1m`).
+      Rows already in `receipts.db` keep the old inflated `estimated_cost`: recomputed by the
+      schema migration (G)
 - [x] One cached engine + sessionmaker per DB URL in `session.py`; `close_all_sessions()` disposes them
       (tests: `tests/infrastructure/test_session.py`; conftest disposes engines after each test)
 - [ ] EasyOCR is never used: `VisionProcessor.extract_text` always calls the vision LLM, and the
       OCR breakdown reports `easyocr` anyway. Route through `OCRService` or update the README
+      (batch now builds the pipeline on `OCRService`; E checks its EasyOCR → Vision behaviour)
 - [ ] Vision requests are always sent as `image/jpeg`, even PNGs
 - [ ] `tests/conftest.py` monkeypatches `OCRService.extract_text` / `extract_text_with_observability`
       globally, so the real OCR entry points are never tested. Patch per test instead
@@ -179,7 +189,8 @@ Critical / high:
       every row is skipped (data loss)
 - [ ] `receipts.receipt_hash` is unique across all users (`models.py:69`): the same image from
       two users collides
-- [ ] Reuse services across images instead of building new ones per image in `process_single_image`
+- [x] Services are built once per worker process (pool `initializer`) or once per sequential batch,
+      not per image. Tests can inject a `Processor` (replaces `_process_with_fakes`)
 - [x] `Processor` rewritten as the one real pipeline: dedup by image hash → OCR (3 attempts) →
       `parse_with_validation_driven_retry` → `ValidationService.validate_receipt` (new: accept / partial /
       reject) → persist (retries only transient DB errors). Removed the always-valid stub, the
@@ -190,6 +201,10 @@ Critical / high:
       straight to Vision re-OCR when OCR quality is low
 - [x] Partial saves crashed on odd JSON types (e.g. merchant `[None]`); merchant must be a string, the
       partial check needs real items or a numeric total. Found by the new pipeline property test
+- [x] Tests are hermetic for OpenAI: conftest sets a fake `OPENAI_API_KEY` and an unroutable
+      `OPENAI_BASE_URL` before `.env` is loaded, so no test can use the real key or reach the API
+- [x] `enforce_thread_limits` crashed when called after torch had started work (e.g. importing
+      `main` in a test); `set_num_interop_threads` failure is now ignored
 - [x] Engine cache (commit B) could deadlock: `get_session_factory` held a non-reentrant lock while
       calling `get_engine` for a URL not seen yet. Now an `RLock`, with a regression test
 - [x] Every SQLAlchemy error was wrapped as `DatabaseConnectionError` (so programming errors were

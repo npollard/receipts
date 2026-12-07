@@ -9,20 +9,20 @@ logger = logging.getLogger(__name__)
 
 
 class ModelPricing(Enum):
-    """Pricing information for different models"""
+    """OpenAI list prices in USD per 1M tokens (standard tier)."""
     GPT_4O_MINI = {
-        "input_cost_per_1k": 0.15,    # $0.15 per 1K input tokens
-        "output_cost_per_1k": 0.60,   # $0.60 per 1K output tokens
+        "input_cost_per_1m": 0.15,
+        "output_cost_per_1m": 0.60,
         "name": "gpt-4o-mini"
     }
     GPT_4O = {
-        "input_cost_per_1k": 2.50,    # $2.50 per 1K input tokens
-        "output_cost_per_1k": 10.00,   # $10.00 per 1K output tokens
+        "input_cost_per_1m": 2.50,
+        "output_cost_per_1m": 10.00,
         "name": "gpt-4o"
     }
     GPT_3_5_TURBO = {
-        "input_cost_per_1k": 0.50,    # $0.50 per 1K input tokens
-        "output_cost_per_1k": 1.50,    # $1.50 per 1K output tokens
+        "input_cost_per_1m": 0.50,
+        "output_cost_per_1m": 1.50,
         "name": "gpt-3.5-turbo"
     }
 
@@ -63,11 +63,8 @@ class TokenUsage:
         else:
             pricing_info = model.value
 
-        input_cost_per_1k = pricing_info["input_cost_per_1k"]
-        output_cost_per_1k = pricing_info["output_cost_per_1k"]
-
-        input_cost = (self.input_tokens / 1000) * input_cost_per_1k
-        output_cost = (self.output_tokens / 1000) * output_cost_per_1k
+        input_cost = (self.input_tokens / 1_000_000) * pricing_info["input_cost_per_1m"]
+        output_cost = (self.output_tokens / 1_000_000) * pricing_info["output_cost_per_1m"]
 
         total_cost = input_cost + output_cost
         logger.debug(f"Estimated cost for {pricing_info['name']}: ${total_cost:.4f}")

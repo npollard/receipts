@@ -2,7 +2,6 @@
 
 import logging
 from typing import Dict, Any, Optional, List
-from uuid import UUID
 from tracking import TokenUsage
 from api_response import APIResponse
 
@@ -49,57 +48,19 @@ class TokenUsageService:
             total_usage.add_usage(usage.input_tokens, usage.output_tokens)
         return total_usage
 
-    def save_token_usage_to_persistence(self, user_id: UUID, token_usage: TokenUsage,
-                                      receipt_id: UUID = None) -> bool:
-        """Save token usage to persistence layer (stored in Receipt table)"""
-        # Token usage is now persisted via ReceiptRepository.save_receipt()
-        # This method is kept for backward compatibility but tokens are stored
-        # as part of the receipt record in the database
-        self.logger.debug(f"Token usage for receipt {receipt_id}: "
-                         f"Input: {token_usage.input_tokens}, "
-                         f"Output: {token_usage.output_tokens}, "
-                         f"Total: {token_usage.get_total_tokens()}")
-        return True
-
-    def print_usage_summary(self, show_persisted: bool = False):
-        """Print token usage summary"""
-        summary = self.get_usage_summary()
-
-        print("=" * 50)
-        print("USAGE SUMMARY")
-        print("=" * 50)
-        print(f"Total Sessions: {summary.get('total_sessions', 0)}")
-        print(f"Total Input Tokens: {summary.get('total_input_tokens', 0)}")
-        print(f"Total Output Tokens: {summary.get('total_output_tokens', 0)}")
-        print(f"Total Tokens: {summary.get('total_tokens', 0)}")
-        print(f"Total Estimated Cost: ${summary.get('total_estimated_cost', 0):.4f}")
-        print("=" * 50)
-
-    def get_usage_summary(self) -> Dict[str, Any]:
-        """Get usage summary - aggregated from receipt records"""
-        # Note: For full DB integration, this should query ReceiptRepository
-        # For now, return empty summary (actual aggregation done via DB queries)
-        return {
-            "total_sessions": 0,
-            "total_input_tokens": 0,
-            "total_output_tokens": 0,
-            "total_tokens": 0,
-            "total_estimated_cost": 0.0
-        }
-
-    def get_usage_summary_text(self, show_persisted: bool = False) -> str:
-        """Get token usage summary as text"""
-        summary = self.get_usage_summary()
-
-        summary_text = (
-            f"Total Sessions: {summary.get('total_sessions', 0)}\n"
-            f"Total Input Tokens: {summary.get('total_input_tokens', 0)}\n"
-            f"Total Output Tokens: {summary.get('total_output_tokens', 0)}\n"
-            f"Total Tokens: {summary.get('total_tokens', 0)}\n"
-            f"Total Estimated Cost: ${summary.get('total_estimated_cost', 0):.4f}"
-        )
-
-        header = "USAGE SUMMARY"
+    def format_usage_summary(self, totals: Dict[str, Any], heading: str = "USAGE SUMMARY") -> str:
+        """Text summary of ReceiptRepository.get_usage_totals()."""
+        by_status = ", ".join(f"{k}: {v}" for k, v in sorted(totals.get("by_status", {}).items())) or "none"
         separator = "=" * 50
-
-        return f"{separator}\n{header}\n{separator}\n{summary_text}\n{separator}"
+        lines = [
+            separator,
+            heading,
+            separator,
+            f"Receipts: {totals.get('receipts', 0)} ({by_status})",
+            f"Input Tokens: {totals.get('input_tokens', 0):,}",
+            f"Output Tokens: {totals.get('output_tokens', 0):,}",
+            f"Total Tokens: {totals.get('total_tokens', 0):,}",
+            f"Estimated Cost: ${float(totals.get('estimated_cost', 0)):.4f}",
+            separator,
+        ]
+        return "\n".join(lines)

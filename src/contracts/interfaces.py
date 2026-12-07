@@ -63,9 +63,7 @@ class BatchProcessingInterface(ABC):
     """Interface for batch processing operations"""
 
     @abstractmethod
-    def process_batch(self, image_files: List[Path],
-                     image_processor: ImageProcessingInterface,
-                     receipt_parser: ReceiptParsingInterface) -> Tuple[int, int, TokenUsage, Optional["BatchObservability"]]:
+    def process_batch(self, image_files: List[Path]) -> Tuple[int, int, TokenUsage, "BatchObservability"]:
         """Process multiple images and return results"""
         pass
 

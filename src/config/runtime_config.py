@@ -212,7 +212,11 @@ def enforce_thread_limits(config: Optional[RuntimeConfig] = None) -> None:
     if "torch" in sys.modules:
         import torch
         torch.set_num_threads(config.torch_threads)
-        torch.set_num_interop_threads(1)  # Prevent interop parallelism
+        try:
+            torch.set_num_interop_threads(1)  # Prevent interop parallelism
+        except RuntimeError:
+            # Torch allows this only once, before any parallel work (e.g. a second call)
+            pass
     
     # Log enforcement
     import logging

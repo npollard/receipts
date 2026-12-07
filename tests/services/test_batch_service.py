@@ -1,223 +1,121 @@
-"""Batch processing service tests using harness + fakes.
-
-Tests batch orchestration behavior without real dependencies.
-"""
+"""BatchProcessingService over the real pipeline (fake OCR and LLM only)."""
 
 import pytest
-from pathlib import Path
-from typing import List
-from tests.harness.fakes import FakeOCRService, FakeReceiptParser, FakeValidationService
+
+from config.runtime_config import ExecutionMode, RuntimeConfig
+from pipeline.processor import PipelineStatus
+from services import batch_service as batch_module
 from services.batch_service import BatchProcessingService
-from api_response import APIResponse
+from tests.harness.pipeline_harness import PipelineHarness, receipt_json
+
+OCR_TEXT = "STORE\nMILK 3.49\nBREAD 2.50\nTOTAL 5.99"
 
 
-class TestBatchProcessingBasics:
-    """Basic batch processing interface tests."""
-
-    def test_batch_service_has_process_method(self):
-        """Given: Batch service. When: Checked. Then: Has process_batch method."""
-        batch_service = BatchProcessingService()
-        assert hasattr(batch_service, 'process_batch')
-        assert callable(getattr(batch_service, 'process_batch'))
-
-    def test_batch_service_has_config(self):
-        """Given: Batch service. When: Checked. Then: Has configuration."""
-        batch_service = BatchProcessingService()
-        assert hasattr(batch_service, 'config')
-
-    def test_empty_batch_returns_zero_counts(self):
-        """Given: Empty image list. When: Processed. Then: Zero results."""
-        ocr = FakeOCRService()
-        parser = FakeReceiptParser()
-        batch_service = BatchProcessingService()
-
-        successful_count, failed_count, token_usage, observability = batch_service.process_batch(
-            [], ocr, parser
-        )
-
-        assert successful_count == 0
-        assert failed_count == 0
-        assert observability is None  # Empty batch returns None observability
+def sequential_config(workers=1):
+    return RuntimeConfig(mode=ExecutionMode.DEV, max_workers=workers, ocr_threads=1, torch_threads=1,
+                         omp_threads=1, mkl_threads=1, openblas_threads=1)
 
 
-class TestBatchProcessingFailures:
-    """Batch processing with failures scenarios."""
-
-    def test_batch_handles_individual_failures(self):
-        """Given: Some images fail. When: Batch processed. Then: Others succeed."""
-        ocr = FakeOCRService()
-        parser = FakeReceiptParser()
-        batch_service = BatchProcessingService()
-
-        # r1 fails, r2 succeeds, r3 fails
-        ocr.set_text_for_image("r1.jpg", "FAIL", quality=0.10)
-        ocr.set_text_for_image("r2.jpg", "STORE $20", quality=0.90)
-        ocr.set_text_for_image("r3.jpg", "FAIL", quality=0.10)
-
-        parser.set_parse_result(merchant="Store", total=20.00)
-
-        image_paths = [Path("r1.jpg"), Path("r2.jpg"), Path("r3.jpg")]
-
-        successful_count, failed_count, token_usage, observability = batch_service.process_batch(
-            image_paths, ocr, parser
-        )
-
-        # Mixed results
-        assert successful_count + failed_count == 3
-        assert observability.total_images == 3
-
-    def test_batch_reports_observability(self):
-        """Given: Batch with mixed results. When: Processed. Then: Observability accurate."""
-        ocr = FakeOCRService()
-        parser = FakeReceiptParser()
-        batch_service = BatchProcessingService()
-
-        ocr.set_text_for_image("r1.jpg", "STORE $10", quality=0.90)
-        ocr.set_text_for_image("r2.jpg", "STORE $20", quality=0.90)
-        ocr.set_text_for_image("r3.jpg", "BAD", quality=0.10)  # Low quality
-        parser.set_parse_result(merchant="Store", total=10.00)
-
-        image_paths = [Path("r1.jpg"), Path("r2.jpg"), Path("r3.jpg")]
-
-        successful_count, failed_count, token_usage, observability = batch_service.process_batch(
-            image_paths, ocr, parser
-        )
-
-        assert observability.total_images == 3
-        assert observability.successful == successful_count
-        assert observability.failed == failed_count
-        assert observability.total_time_ms > 0
-
-    def test_empty_batch(self):
-        """Given: Empty image list. When: Processed. Then: Zero results."""
-        ocr = FakeOCRService()
-        parser = FakeReceiptParser()
-        batch_service = BatchProcessingService()
-
-        successful_count, failed_count, token_usage, observability = batch_service.process_batch(
-            [], ocr, parser
-        )
-
-        assert successful_count == 0
-        assert failed_count == 0
-        assert observability is None  # Empty batch returns None observability
-
-class TestBatchProcessingConfiguration:
-    """Batch processing configuration scenarios."""
-
-    def test_batch_respects_worker_configuration(self):
-        """Given: Worker config. When: Batch processed. Then: Config applied."""
-        batch_service = BatchProcessingService()
-
-        # Service should have configuration attributes
-        assert hasattr(batch_service, 'process_batch')
-
-    def test_batch_with_validation_enabled(self):
-        """Given: Validation enabled. When: Batch processed. Then: Invalid results filtered."""
-        ocr = FakeOCRService()
-        parser = FakeReceiptParser()
-        batch_service = BatchProcessingService()
-
-        # Valid receipt
-        ocr.set_text_for_image("valid.jpg", "STORE $25.00", quality=0.90)
-        parser.set_parse_result(merchant="Store", total=25.00)
-
-        image_paths = [Path("valid.jpg")]
-
-        successful_count, failed_count, token_usage, _ = batch_service.process_batch(
-            image_paths, ocr, parser
-        )
-
-        # Should succeed with validation
-        assert isinstance(successful_count, int)
+@pytest.fixture
+def harness(tmp_path):
+    return PipelineHarness(tmp_path)
 
 
-class TestBatchOrchestrationBehavior:
-    """Batch orchestration behavior scenarios."""
-
-    def test_batch_sequential_processing(self):
-        """Given: Single worker. When: Batch processed. Then: Sequential execution."""
-        ocr = FakeOCRService()
-        parser = FakeReceiptParser()
-        batch_service = BatchProcessingService()
-
-        for i in range(3):
-            ocr.set_text_for_image(f"r{i}.jpg", f"STORE ${i}0", quality=0.85)
-
-        parser.set_parse_result(merchant="Store", total=10.00)
-
-        image_paths = [Path(f"r{i}.jpg") for i in range(3)]
-
-        successful_count, failed_count, token_usage, observability = batch_service.process_batch(
-            image_paths, ocr, parser
-        )
-
-        # All processed
-        assert observability.total_images == 3
-        assert observability.avg_time_per_image_ms > 0
-
-    def test_batch_result_counts(self):
-        """Given: Batch results. When: Retrieved. Then: Correct counts."""
-        ocr = FakeOCRService()
-        parser = FakeReceiptParser()
-        batch_service = BatchProcessingService()
-
-        ocr.set_text_for_image("r1.jpg", "STORE $15.00", quality=0.90)
-        parser.set_parse_result(merchant="Store", total=15.00)
-
-        image_paths = [Path("r1.jpg")]
-
-        successful_count, failed_count, token_usage, _ = batch_service.process_batch(
-            image_paths, ocr, parser
-        )
-
-        # Results are counts
-        assert successful_count >= 0
-        assert failed_count >= 0
-
-    def test_batch_error_handling(self):
-        """Given: Service errors. When: Batch processed. Then: Errors handled gracefully."""
-        ocr = FakeOCRService()
-        parser = FakeReceiptParser()
-        batch_service = BatchProcessingService()
-
-        # Configure to raise exception
-        ocr.set_should_fail(Exception("Service unavailable"))
-
-        image_paths = [Path("r1.jpg")]
-
-        # Should handle error without crashing
-        try:
-            successful_count, failed_count, token_usage, observability = batch_service.process_batch(
-                image_paths, ocr, parser
-            )
-            # If we get here, errors were handled
-            assert isinstance(successful_count, int)
-        except Exception:
-            # Or exception propagated - either is acceptable
-            pass
+def batch(harness, **kwargs):
+    return BatchProcessingService(sequential_config(), processor=harness.processor, verbose=False, **kwargs)
 
 
-class TestBatchServiceIntegration:
-    """Integration scenarios using the harness pattern."""
+def test_empty_batch_returns_zero_counts(harness):
+    successful, failed, tokens, obs = batch(harness).process_batch([])
 
-    def test_batch_with_harness_pattern(self):
-        """Given: Harness-style setup. When: Batch processed. Then: Works correctly."""
-        from tests.harness import HarnessBuilder
+    assert (successful, failed, tokens.get_total_tokens()) == (0, 0, 0)
+    assert obs.total_images == 0 and obs.results == []
 
-        fakes = (HarnessBuilder()
-            .with_ocr_text("r1.jpg", "STORE $30.00")
-            .with_ocr_text("r2.jpg", "STORE $40.00")
-            .with_parsed_receipt(merchant="Store", total=30.00)
-            .build())
 
-        batch_service = BatchProcessingService()
+def test_counts_each_outcome_and_sums_tokens(harness):
+    good, partial, broken = harness.image(), harness.image(), harness.image()
+    duplicate = good
+    harness.ocr.then_text(OCR_TEXT).then_text(OCR_TEXT).then_raise(RuntimeError("x"))
+    harness.ocr.default = RuntimeError("x")
+    harness.llm.then_json(receipt_json(5.99, 3.49, 2.50))
+    for _ in range(3):
+        harness.llm.then_json(receipt_json(9.99, 3.49, 2.50))
 
-        image_paths = [Path("r1.jpg"), Path("r2.jpg")]
+    successful, failed, tokens, obs = batch(harness).process_batch([good, partial, broken, duplicate])
 
-        successful_count, failed_count, token_usage, observability = batch_service.process_batch(
-            image_paths, fakes["ocr"], fakes["parser"]
-        )
+    assert (successful, failed) == (1, 1)
+    assert (obs.partial, obs.duplicates, obs.total_images) == (1, 1, 4)
+    assert [r.status for r in obs.results] == [
+        PipelineStatus.SUCCESS, PipelineStatus.PARTIAL, PipelineStatus.FAILURE, PipelineStatus.DUPLICATED,
+    ]
+    assert tokens.input_tokens == 400  # 1 call for the good one, 3 for the partial
+    assert obs.ocr_breakdown == {"easyocr": 2, "none": 1}
+    assert len(harness.saved_receipts()) == 2
 
-        assert observability.total_images == 2
-        assert successful_count + failed_count == 2
+
+def test_one_bad_image_does_not_stop_the_batch(harness):
+    missing = str(harness.tmp_path / "missing.jpg")
+    good = harness.image()
+    harness.ocr.then_text(OCR_TEXT)
+    harness.llm.then_json(receipt_json(5.99, 3.49, 2.50))
+
+    successful, failed, _, obs = batch(harness).process_batch([missing, good])
+
+    assert (successful, failed) == (1, 1)
+    assert "Image not found" in obs.results[0].error
+
+
+def test_results_are_printed(harness, capsys):
+    image = harness.image("lunch.jpg")
+    harness.ocr.then_text(OCR_TEXT)
+    for _ in range(3):
+        harness.llm.then_json({"total": "n/a", "items": [{"description": "Soup", "price": "??"}]})
+
+    service = BatchProcessingService(sequential_config(), processor=harness.processor, verbose=True)
+    _, _, _, obs = service.process_batch([image])
+    service.print_batch_summary_clean(obs)
+
+    out = capsys.readouterr().out
+    assert "RECEIPT: lunch.jpg" in out
+    assert "Soup .... N/A" in out  # non-numeric price from partial data doesn't crash the formatter
+    assert "BATCH SUMMARY" in out and "Estimated cost: $" in out
+
+
+def test_without_injected_processor_one_processor_is_built_per_batch(harness, monkeypatch):
+    built = []
+
+    def fake_build(database_url=None, user_id=None):
+        built.append((database_url, user_id))
+        return harness.processor
+
+    monkeypatch.setattr(batch_module, "build_processor", fake_build)
+    images = [harness.image(), harness.image(), harness.image()]
+    for _ in images:
+        harness.ocr.then_text(OCR_TEXT)
+    harness.llm.then_json(receipt_json(5.99, 3.49, 2.50)).then_json(receipt_json(1.0, 1.0)).then_json(receipt_json(2.0, 2.0))
+
+    service = BatchProcessingService(sequential_config(), database_url="sqlite:///x.db", user_id="u1", verbose=False)
+    successful, _, _, _ = service.process_batch(images)
+
+    assert successful == 3
+    assert built == [("sqlite:///x.db", "u1")]
+
+
+def test_worker_initializer_builds_the_processor_once(harness, monkeypatch):
+    built = []
+    monkeypatch.setattr(batch_module, "build_processor", lambda url, user: built.append(1) or harness.processor)
+    monkeypatch.setattr(batch_module, "_worker_processor", None)
+    harness.ocr.then_text(OCR_TEXT).then_text(OCR_TEXT)
+    harness.llm.then_json(receipt_json(5.99, 3.49, 2.50)).then_json(receipt_json(1.0, 1.0))
+
+    batch_module._init_worker(1, "sqlite:///x.db", "u1")
+    results = [batch_module._process_in_worker(harness.image()) for _ in range(2)]
+
+    assert built == [1]
+    assert [r.status for r in results] == [PipelineStatus.SUCCESS, PipelineStatus.SUCCESS]
+
+
+def test_build_processor_without_user_does_not_persist():
+    processor = batch_module.build_processor(None, None)
+
+    assert processor.repository is None

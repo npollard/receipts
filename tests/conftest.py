@@ -2,6 +2,12 @@ import os
 import time
 from unittest import mock
 
+# Tests never talk to OpenAI. A fake key lets clients be constructed; the unroutable base
+# URL makes any accidental real request fail at once. Set before anything calls
+# load_dotenv(), which does not override variables that are already set.
+os.environ['OPENAI_API_KEY'] = 'sk-test-not-a-real-key'
+os.environ['OPENAI_BASE_URL'] = 'http://127.0.0.1:9/v1'
+
 # Disable EasyOCR model downloads in test environment
 # Must be set BEFORE any easyocr imports
 os.environ['EASYOCR_MODULE_PATH'] = '/dev/null/easyocr_models'

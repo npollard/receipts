@@ -12,6 +12,17 @@ def _get_field(obj: Union[dict, Any], field: str, default=None):
     return getattr(obj, field, default)
 
 
+def _as_decimal(value):
+    """A money value as Decimal, or None when missing or not a number (partial data)."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        result = Decimal(str(value))
+    except Exception:
+        return None
+    return result if result.is_finite() else None
+
+
 def format_receipt_result(result: Dict[str, Any]) -> str:
     """Format receipt processing result into clean, human-readable output"""
 
@@ -34,7 +45,12 @@ def format_receipt_result(result: Dict[str, Any]) -> str:
     output.append("")
 
     # Status
-    status_icon = "✅ SUCCESS" if success else "❌ FAILED"
+    status = result.get('status') or ("SUCCESS" if success else "FAILURE")
+    status_icon = {
+        "SUCCESS": "✅ SUCCESS",
+        "PARTIAL": "⚠️  PARTIAL (saved for review)",
+        "DUPLICATED": "↩️  DUPLICATE (already saved)",
+    }.get(status, "❌ FAILED")
     output.append(f"STATUS: {status_icon}")
 
     # Retries
@@ -64,7 +80,7 @@ def format_receipt_result(result: Dict[str, Any]) -> str:
     # Receipt details - display parsed data regardless of validation status
     if parsed_receipt:
         total = parsed_receipt.get('total')
-        items = parsed_receipt.get('items', [])
+        items = parsed_receipt.get('items') if isinstance(parsed_receipt.get('items'), list) else []
 
         # Defensive logging: if parsed exists but items are empty
         if not items:
@@ -72,6 +88,7 @@ def format_receipt_result(result: Dict[str, Any]) -> str:
             logging.getLogger(__name__).warning(f"Parsed receipt exists but items list is empty for {image_path}")
 
         # Total
+        total = _as_decimal(total)
         if total is not None:
             output.append(f"TOTAL: ${total}")
         else:
@@ -82,7 +99,7 @@ def format_receipt_result(result: Dict[str, Any]) -> str:
         output.append(f"ITEMS ({len(items)}):")
         for item in items:
             description = _get_field(item, 'description', 'Unknown item')
-            price = _get_field(item, 'price')
+            price = _as_decimal(_get_field(item, 'price'))
             if price is not None:
                 # Align prices to the right
                 price_str = f"${price:.2f}"
@@ -95,19 +112,15 @@ def format_receipt_result(result: Dict[str, Any]) -> str:
             # Calculate sum using Decimal for consistency
             item_sum = Decimal('0')
             for item in items:
-                price = _get_field(item, 'price')
+                price = _as_decimal(_get_field(item, 'price'))
                 if price is not None:
-                    try:
-                        item_sum += Decimal(str(price))
-                    except (ValueError, TypeError):
-                        continue
+                    item_sum += price
             output.append("")
             output.append(f"ITEM SUM: ${item_sum:.2f}")
 
             if total is not None:
                 # Convert total to Decimal for consistent arithmetic
-                total_decimal = total if isinstance(total, Decimal) else Decimal(str(total))
-                mismatch = abs(total_decimal - item_sum)
+                mismatch = abs(total - item_sum)
                 if mismatch > Decimal('0.01'):  # Only show if significant mismatch
                     output.append(f"MISMATCH: ${mismatch:.2f}")
     else:
