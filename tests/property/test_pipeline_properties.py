@@ -123,7 +123,8 @@ class TestRetryLogicTerminates:
     @settings(max_examples=50, deadline=None)
     def test_retry_terminates_with_eventual_success(self, fail_count, max_retries):
         """Given: Parser fails N times then succeeds. When: Retried. Then: Terminates."""
-        assume(fail_count <= max_retries)  # Must eventually succeed
+        # max_retries counts total attempts, so success needs fail_count + 1 <= max_retries
+        assume(fail_count < max_retries)
 
         harness = PipelineTestHarness(use_fake_retry=True)
 
@@ -365,7 +366,7 @@ class TestEdgeCases:
 
     @given(
         empty_ocr=st.just(""),
-        whitespace=text(alphabet=st.characters(whitelist_characters=' \t\n'), min_size=0, max_size=100),
+        whitespace=text(alphabet=st.sampled_from(' \t\n'), min_size=0, max_size=100),
     )
     @settings(max_examples=20, deadline=None)
     def test_empty_and_whitespace_ocr(self, empty_ocr, whitespace):
@@ -382,14 +383,16 @@ class TestEdgeCases:
         assert isinstance(result.status, PipelineStatus)
 
     @given(
-        huge_text=text(min_size=5000, max_size=10000),
+        # Repeat a small generated chunk: generating 5k+ random chars directly trips
+        # Hypothesis's data-size health checks.
+        huge_text=text(min_size=1, max_size=100).map(lambda s: (s * (10000 // len(s) + 1))[:10000]),
     )
     @settings(max_examples=5, deadline=None)
     def test_very_large_ocr_text(self, huge_text):
         """Given: Very large OCR text. When: Processed. Then: No crash."""
         harness = PipelineTestHarness()
 
-        harness.ocr.set_text_for_image("receipt.jpg", huge_text[:1000], quality=0.5)
+        harness.ocr.set_text_for_image("receipt.jpg", huge_text, quality=0.5)
         harness.parser.set_default_output(merchant="Store", total=10.0)
         harness.validator.all_fields_pass()
 

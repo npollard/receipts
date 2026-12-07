@@ -10,9 +10,6 @@ from dotenv import load_dotenv
 # Load environment variables
 load_dotenv()
 
-# Add src to path first
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'src'))
-
 # Clear any cached modules to ensure fresh imports
 for mod in list(sys.modules.keys()):
     if 'infrastructure' in mod or 'config' in mod or 'models' in mod or 'database' in mod:

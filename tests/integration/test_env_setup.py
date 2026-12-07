@@ -2,11 +2,7 @@
 """Test environment setup script"""
 
 import os
-import sys
 from pathlib import Path
-
-# Add parent directory to path
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from config import app_config, DATABASE_URL, DATABASE_PATH
 from infrastructure.database import DatabaseManager

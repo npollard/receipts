@@ -11,11 +11,16 @@ import pytest
 
 try:
     from hypothesis import given, strategies as st, settings
-    from hypothesis.strategies import text, dictionaries, lists, one_of, just
+    from hypothesis.strategies import text, floats, dictionaries, lists, one_of, just
     HYPOTHESIS_AVAILABLE = True
 except ImportError:
     HYPOTHESIS_AVAILABLE = False
     pytest.skip("Hypothesis not installed", allow_module_level=True)
+
+# These tests exercise `_simulate_parse`, a stand-in defined in this file, not the real
+# ReceiptParser, and only the first class defines it. Skipped until they are rewritten
+# against production code or removed (see NOTES.md).
+pytestmark = pytest.mark.skip(reason="tests a test-local stand-in, not ReceiptParser; see NOTES.md")
 
 
 class TestParsingDoesNotCrash:

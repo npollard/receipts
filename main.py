@@ -1,15 +1,10 @@
 """Main entry point for receipt processing application"""
 
-import os
-import sys
-
 # =============================================================================
 # CRITICAL: Enforce thread limits BEFORE any imports that might load
 # torch, numpy, or easyocr. This prevents hidden parallelism.
+# Requires the package to be installed (`pip install -e .`) so `src/` is importable.
 # =============================================================================
-# Add src to path for config import
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
-
 # Import and enforce thread limits immediately
 from config.runtime_config import create_config_from_env, enforce_thread_limits
 

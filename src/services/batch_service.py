@@ -6,17 +6,12 @@ parallelism occurs (OCR threads must be 1 when using multiple workers).
 """
 
 import os
-import sys
 import time
 import logging
 from pathlib import Path
 from typing import List, Tuple, Dict, Any, Optional
 from dataclasses import dataclass
 from concurrent.futures import ProcessPoolExecutor, as_completed
-
-# Add src to path for worker processes
-if __name__ == "__main__":
-    sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from contracts.interfaces import (
     ImageProcessingInterface,

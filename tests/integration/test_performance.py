@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
 """Performance test script to demonstrate query improvements"""
 
-import os
-import sys
 import time
 from typing import List, Dict, Any
 from uuid import uuid4
-
-# Add parent directory to path
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from infrastructure.database import DatabaseManager, Receipt, ReceiptItem, User, ReceiptRepository, UserRepository
 from config import DATABASE_URL
