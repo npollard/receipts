@@ -1,7 +1,6 @@
 import inspect
 from typing import Any, Optional
 
-from api_response import APIResponse
 from domain.models.receipt import Receipt
 
 
@@ -55,11 +54,11 @@ class ReceiptPersistenceGateway:
             )
 
         receipt_model = receipt_data if isinstance(receipt_data, Receipt) else Receipt.model_validate(receipt_data)
-        parsed_response = APIResponse.success(receipt_model)
         return save_receipt(
             image_path=image_path,
             ocr_text=ocr_text or "",
-            parsed_response=parsed_response,
+            receipt=receipt_model,
+            image_hash=image_hash,
             input_tokens=getattr(token_usage, "input_tokens", 0),
             output_tokens=getattr(token_usage, "output_tokens", 0),
         )

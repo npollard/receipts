@@ -5,7 +5,6 @@ from decimal import Decimal
 import pytest
 from PIL import Image
 
-from api_response import APIResponse
 from domain.models.receipt import Receipt
 from infrastructure.database import ReceiptRepository, UserRepository
 from infrastructure.database.models import Receipt as OrmReceipt, ReceiptItem as OrmReceiptItem
@@ -47,7 +46,7 @@ def test_save_receipt_persists_receipt_and_items(repository, db_url, image_path)
     dto, outcome = repository.save_receipt(
         image_path,
         "CORNER GROCERY\nMILK 3.49\nBREAD 2.50\nTOTAL 5.99",
-        APIResponse.success(_parsed_receipt()),
+        _parsed_receipt(),
         input_tokens=100,
         output_tokens=20,
     )
@@ -76,12 +75,42 @@ def test_save_receipt_persists_receipt_and_items(repository, db_url, image_path)
 
 def test_save_receipt_is_idempotent_for_same_image(repository, image_path):
     first, first_outcome = repository.save_receipt(
-        image_path, "MILK 3.49\nBREAD 2.50", APIResponse.success(_parsed_receipt())
+        image_path, "MILK 3.49\nBREAD 2.50", _parsed_receipt()
     )
     second, second_outcome = repository.save_receipt(
-        image_path, "MILK 3.49\nBREAD 2.50", APIResponse.success(_parsed_receipt())
+        image_path, "MILK 3.49\nBREAD 2.50", _parsed_receipt()
     )
 
     assert first_outcome == "created"
     assert second_outcome == "duplicate"
     assert second.id == first.id
+
+
+def test_find_by_image_hash_returns_saved_receipt(repository, image_path):
+    from core.hashing import calculate_image_hash
+
+    saved, _ = repository.save_receipt(image_path, "MILK 3.49", _parsed_receipt())
+
+    found = repository.find_by_image_hash(calculate_image_hash(image_path))
+
+    assert found is not None and found.id == saved.id
+    assert repository.find_by_image_hash("0" * 64) is None
+
+
+def test_partial_receipt_is_saved_with_raw_data_and_no_items(repository, db_url, image_path):
+    raw = {"date": "2026-01-15", "total": 6.49, "items": [{"description": "Milk", "price": 3.49}]}
+
+    dto, outcome = repository.save_receipt(
+        image_path, "MILK 3.49\nTOTAL 6.49", None,
+        status="partial", raw_data=raw, retry_count=2,
+        processing_error="Total 6.49 does not match sum of items 3.49",
+    )
+
+    assert outcome == "created"
+    assert dto.status == "partial"
+    with get_read_session(db_url) as session:
+        receipt = session.query(OrmReceipt).one()
+        assert receipt.total_amount == Decimal("6.49")
+        assert receipt.retry_count == 2
+        assert "does not match" in receipt.processing_error
+        assert session.query(OrmReceiptItem).count() == 0

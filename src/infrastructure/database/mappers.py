@@ -203,10 +203,10 @@ def receipt_to_dto(receipt: OrmReceipt) -> "ReceiptDTO":
         processing_status=receipt.processing_status,
         receipt_date=receipt.receipt_date.isoformat() if receipt.receipt_date else None,
         merchant_name=receipt.merchant_name,
-        total_amount=float(receipt.total_amount) if receipt.total_amount else None,
+        total_amount=float(receipt.total_amount) if receipt.total_amount is not None else None,
         input_tokens=receipt.input_tokens,
         output_tokens=receipt.output_tokens,
-        estimated_cost=float(receipt.estimated_cost) if receipt.estimated_cost else None,
+        estimated_cost=float(receipt.estimated_cost) if receipt.estimated_cost is not None else None,
         created_at=receipt.created_at,
         updated_at=receipt.updated_at,
     )

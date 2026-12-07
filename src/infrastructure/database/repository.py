@@ -1,5 +1,6 @@
 """Unified repository layer for receipt persistence operations"""
 
+import json
 import logging
 import os
 from datetime import datetime, date
@@ -29,6 +30,16 @@ from .session import get_session, get_read_session
 from shared.models.receipt_dto import ReceiptDTO
 
 logger = get_storage_logger(__name__)
+
+
+def _as_decimal(value: Any) -> Optional[Decimal]:
+    """Decimal for a money value from parsed data, or None if it isn't a number."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return Decimal(str(value))
+    except Exception:
+        return None
 
 
 def handle_uuid_for_db(uuid_value: UUID) -> Union[str, UUID]:
@@ -84,78 +95,6 @@ class DatabaseConnection:
         return get_session
 
 
-class IdempotencyHelper:
-    """Helper class for handling idempotency and database conflicts"""
-
-    def __init__(self, session: Session):
-        self.session = session
-
-    def check_existing_receipt_by_image_hash(self, user_id: str, image_path: str) -> Optional[Receipt]:
-        """Check if receipt already exists by image hash"""
-        receipt_hash = calculate_image_hash(image_path)
-
-        try:
-            receipt = self.session.query(Receipt).filter(
-                Receipt.user_id == user_id,
-                Receipt.receipt_hash == receipt_hash
-            ).first()
-
-            if receipt:
-                logger.info(f"Found existing receipt by image hash: {receipt.id}")
-            return receipt
-        except Exception as e:
-            logger.error(f"Error checking existing receipt by image hash: {e}")
-            raise
-
-    def check_existing_receipt_by_data_hash(self, user_id: str, receipt_data: Dict[str, Any]) -> Optional[Receipt]:
-        """Check if receipt already exists by data hash"""
-        receipt_data_hash = calculate_receipt_data_hash(receipt_data)
-
-        try:
-            receipt = self.session.query(Receipt).filter(
-                Receipt.user_id == user_id,
-                Receipt.receipt_data_hash == receipt_data_hash
-            ).first()
-
-            if receipt:
-                logger.info(f"Found existing receipt by data hash: {receipt.id}")
-            return receipt
-        except Exception as e:
-            logger.error(f"Error checking existing receipt by data hash: {e}")
-            raise
-
-    def get_existing_receipt_for_update(self, user_id: str, image_path: str,
-                                        receipt_data: Optional[Dict[str, Any]] = None) -> Optional[Receipt]:
-        """Get existing receipt if it should be updated instead of creating new"""
-        # First check by image hash
-        existing = self.check_existing_receipt_by_image_hash(user_id, image_path)
-        if existing:
-            return existing
-
-        # Then check by data hash if receipt data provided
-        if receipt_data:
-            existing = self.check_existing_receipt_by_data_hash(user_id, receipt_data)
-            if existing:
-                return existing
-
-        return None
-
-    def handle_integrity_error(self, error: IntegrityError, operation: str) -> str:
-        """Handle database integrity errors gracefully"""
-        error_str = str(error).lower()
-        error_orig = str(error)
-
-        if 'uq_receipts_user_image_hash' in error_str:
-            return "duplicate_receipt"
-        elif 'uq_receipts_receipt_hash' in error_str:
-            return "duplicate_receipt"
-        elif 'not null' in error_str:
-            return "missing_required_field"
-        else:
-            logger.error(f"Database integrity error during {operation}: {error_orig}")
-            return "integrity_error"
-
-
 class ReceiptRepository:
     """Repository for receipt database operations"""
 
@@ -164,22 +103,16 @@ class ReceiptRepository:
         self._user_id_for_db = handle_uuid_for_db(user_id)
         self.database_url = database_url
 
-    def find_by_hash(self, image_hash: str) -> Optional[ReceiptDTO]:
-        """Find an existing receipt by precomputed image hash."""
+    def find_by_image_hash(self, image_hash: str) -> Optional[ReceiptDTO]:
+        """This user's receipt for an image hash, if one was already saved."""
+        from .mappers import receipt_to_dto
+
         with get_read_session(self.database_url) as session:
             receipt = session.query(Receipt).filter(
                 Receipt.user_id == self._user_id_for_db,
-                Receipt.receipt_hash == image_hash
+                Receipt.receipt_hash == image_hash,
             ).first()
-
-            if receipt:
-                logger.info(f"Found duplicate receipt by image hash: {receipt.id}")
-                from .mappers import receipt_to_dto
-                return receipt_to_dto(receipt)
-
-        if os.path.sep in image_hash or os.path.exists(image_hash):
-            return self.find_existing_receipt_by_image_hash(image_hash)
-        return None
+            return receipt_to_dto(receipt) if receipt else None
 
     def find_existing_receipt_by_image_hash(self, image_path: str) -> Optional[ReceiptDTO]:
         """Check if receipt already exists by image hash"""
@@ -211,99 +144,96 @@ class ReceiptRepository:
                 return receipt_to_dto(receipt)
             return None
 
-    def save_receipt(self, image_path: str, ocr_text: str, parsed_response: APIResponse,
-                    input_tokens: int = 0, output_tokens: int = 0,
-                    estimated_cost: Decimal = Decimal('0.000000'),
-                    ocr_confidence: Optional[float] = None) -> Tuple[ReceiptDTO, str]:
-        """Save a complete receipt with OCR and parsed data with idempotency"""
-        # Validate inputs
+    def save_receipt(
+        self,
+        image_path: str,
+        ocr_text: str,
+        receipt: Optional[ReceiptModel] = None,
+        *,
+        status: str = "success",
+        raw_data: Optional[Dict[str, Any]] = None,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        estimated_cost: Decimal = Decimal("0"),
+        ocr_confidence: Optional[float] = None,
+        image_hash: Optional[str] = None,
+        retry_count: int = 0,
+        processing_error: Optional[str] = None,
+    ) -> Tuple[ReceiptDTO, str]:
+        """Save one processed receipt, idempotently.
+
+        `receipt` is the validated receipt (status "success"); for a partial result
+        pass `receipt=None`, status "partial" and the unvalidated `raw_data`.
+        Returns (dto, "created") or, when this user already has a receipt for the
+        same image or the same receipt content, (existing dto, "duplicate").
+        """
+        from .mappers import receipt_to_dto
+
         if not image_path or not isinstance(image_path, str):
             raise StorageError("Invalid image path provided")
+        if receipt is not None and not isinstance(receipt, ReceiptModel):
+            raise StorageError("receipt must be a domain Receipt")
 
-        if not ocr_text or not isinstance(ocr_text, str):
-            raise StorageError("Invalid OCR text provided")
+        try:
+            image_hash = image_hash or calculate_image_hash(image_path)
+        except Exception as e:
+            raise StorageError(f"Failed to calculate image hash for {image_path}: {e}")
 
-        if not isinstance(parsed_response, APIResponse):
-            raise StorageError("Invalid parsed_response provided")
-
-        # Validate that parsed_response.data is a ReceiptModel
-        if parsed_response.success and parsed_response.data:
-            if not isinstance(parsed_response.data, ReceiptModel):
-                raise StorageError("parsed_response.data must be a ReceiptModel instance")
+        receipt_dict = receipt.to_plain_dict() if receipt is not None else None
+        data_hash = calculate_receipt_data_hash(receipt_dict) if receipt_dict else None
 
         with get_session(self.database_url) as session:
-            idempotency_helper = IdempotencyHelper(session)
-
-            # Check for existing receipts using idempotency helper
             try:
-                existing_receipt = idempotency_helper.get_existing_receipt_for_update(
-                    self._user_id_for_db, image_path,
-                    parsed_response.data.model_dump(mode="json") if parsed_response.success and parsed_response.data else None
-                )
-            except Exception as e:
-                raise IdempotencyError(f"Failed to check for existing receipt: {str(e)}")
+                query = session.query(Receipt).filter(Receipt.user_id == self._user_id_for_db)
+                existing = query.filter(Receipt.receipt_hash == image_hash).first()
+                if existing is None and data_hash:
+                    existing = query.filter(Receipt.receipt_data_hash == data_hash).first()
+            except SQLAlchemyError as e:
+                raise IdempotencyError(f"Failed to check for existing receipt: {e}")
 
-            if existing_receipt:
-                logger.info(f"Returning existing receipt due to idempotency: {existing_receipt.id}")
-                from .mappers import receipt_to_dto
-                return receipt_to_dto(existing_receipt), "duplicate"
+            if existing is not None:
+                logger.info(f"Returning existing receipt due to idempotency: {existing.id}")
+                return receipt_to_dto(existing), "duplicate"
 
-            # Calculate image hash
-            try:
-                receipt_hash = calculate_image_hash(image_path)
-            except Exception as e:
-                raise StorageError(f"Failed to calculate image hash for {image_path}: {str(e)}")
-
-            # Prepare receipt data
-            receipt_data = {
+            content = receipt_dict if receipt_dict is not None else (raw_data or {})
+            now = datetime.utcnow()
+            row = {
                 'user_id': self._user_id_for_db,
                 'image_path': image_path,
-                'receipt_hash': receipt_hash,
-                'status': 'success' if parsed_response.success else 'failed',
-                'raw_ocr_text': ocr_text,
-                'ocr_confidence': Decimal(str(ocr_confidence)) if ocr_confidence is not None else None,
-                'processing_started_at': datetime.utcnow(),
-                'processing_completed_at': datetime.utcnow(),
+                'image_hash': image_hash,
+                'receipt_hash': image_hash,
+                'receipt_data_hash': data_hash,
+                'status': status,
+                'processing_status': status,
+                'raw_ocr_text': ocr_text or "",
+                'ocr_confidence': Decimal(str(round(ocr_confidence, 2))) if ocr_confidence is not None else None,
+                'parsed_data': json.dumps(content, default=str) if content else None,
+                'processing_started_at': now,
+                'processing_completed_at': now,
+                'processing_error': processing_error,
+                'retry_count': retry_count,
                 'input_tokens': input_tokens,
                 'output_tokens': output_tokens,
-                'estimated_cost': estimated_cost
+                'estimated_cost': estimated_cost,
+                'merchant_name': extract_merchant_name(ocr_text, content),
+                'receipt_date': parse_receipt_date(content.get('date')),
+                'total_amount': _as_decimal(content.get('total')),
             }
 
-            # Add parsed data if successful
-            receipt_model = None
-            if parsed_response.success and parsed_response.data:
-                receipt_model = parsed_response.data
-                try:
-                    receipt_dict = receipt_model.model_dump(mode="json")
-                    receipt_data['receipt_date'] = parse_receipt_date(receipt_model.date)
-                    receipt_data['total_amount'] = receipt_model.total
-                    receipt_data['merchant_name'] = extract_merchant_name(ocr_text, receipt_dict)
-                    receipt_data['receipt_data_hash'] = calculate_receipt_data_hash(receipt_dict)
-                except Exception as e:
-                    raise DataIntegrityError(f"Failed to extract receipt data: {str(e)}")
-
-            # Create receipt record
             try:
-                receipt = Receipt(**receipt_data)
-                session.add(receipt)
-                session.flush()  # Get the ID without committing (final commit by context)
+                orm_receipt = Receipt(**row)
+                session.add(orm_receipt)
+                session.flush()  # assigns the id; the context manager commits
             except IntegrityError as e:
-                raise DataIntegrityError(f"Data integrity error creating receipt: {str(e)}")
+                raise DataIntegrityError(f"Data integrity error creating receipt: {e}")
             except SQLAlchemyError as e:
-                raise DatabaseConnectionError(f"Database error creating receipt: {str(e)}")
-            except Exception as e:
-                raise StorageError(f"Unexpected error creating receipt: {str(e)}")
+                raise DatabaseConnectionError(f"Database error creating receipt: {e}")
 
-            # Add receipt items if successful parsing
-            if parsed_response.success and receipt_model and receipt_model.items:
-                try:
-                    self._save_receipt_items(session, receipt.id, receipt_model.items)
-                except Exception as e:
-                    raise StorageError(f"Failed to save receipt items: {str(e)}")
+            if receipt is not None and receipt.items:
+                self._save_receipt_items(session, orm_receipt.id, receipt.items)
 
-            logger.info(f"Successfully saved receipt {receipt.id} for user {self.user_id}")
-            from .mappers import receipt_to_dto
-            return receipt_to_dto(receipt), "created"
+            logger.info(f"Saved {status} receipt {orm_receipt.id} for user {self.user_id}")
+            return receipt_to_dto(orm_receipt), "created"
 
     def _save_receipt_items(self, session, receipt_id: UUID, items: List[ReceiptItemModel]):
         """Save receipt line items for a receipt."""

@@ -70,12 +70,12 @@ def test_persistence_gateway_uses_fake_repository_shape():
 
 def test_persistence_gateway_uses_database_repository_shape():
     class Repository:
-        def save_receipt(self, image_path, ocr_text, parsed_response, input_tokens=0, output_tokens=0):
+        def save_receipt(self, image_path, ocr_text, receipt=None, *, image_hash=None, input_tokens=0, output_tokens=0):
             return {
                 "id": "receipt-2",
                 "image_path": image_path,
                 "ocr_text": ocr_text,
-                "status": parsed_response.status,
+                "status": "success" if receipt is not None else "partial",
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
             }, "created"
