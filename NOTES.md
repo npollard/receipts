@@ -38,27 +38,90 @@ Decisions made beforehand:
 - Schema: per-user `receipt_hash` and index pruning ship with a migration, which is also run on the
   local `receipts.db` (back it up first; its contents don't matter yet)
 
-## Test suite audit (proposed 2026-12-06; not started)
+## Test suite audit (done 2026-12-06, overnight run, Phase 1)
 
-The suite was green while `main.py` saved nothing, the real DB save crashed and the retry strategies
-never fired. A quick check suggests about half of the 380 tests never touch production code:
+Baseline on `1b9bf6c`: 380 passed, 14 skipped (394 collected).
 
-- `tests/harness/pipeline_harness.py` (1,131 lines) imports nothing from `src/`: its own
-  `PipelineStatus` and `run()` re-implement OCR → parse → validate → persist with fakes.
-  About 140 tests rely on it (`tests/harness/`, `tests/pipeline_tests/`, most of `tests/pipeline/`,
-  the pipeline property tests, the snapshot tests)
-- No `src/` imports at all: `tests/unit/*` (37 tests), `test_hashing_properties`,
-  `test_validation_properties`, `test_user_management`, `test_failure_matrix`
-- `test_parsing_properties` tests a test-local `_simulate_parse` (already skipped)
+Groups: **A** tests real code · **B** real code with fakes only at the edges (LLM, OCR, DB) ·
+**C** tests only fakes or test-local copies · **C\*** tests a production branch that exists only
+for tests (`BatchProcessingService._process_with_fakes`).
+
+| File | Tests | Group | Plan |
+|---|---|---|---|
+| `harness/test_pipeline_harness.py` | 14 | C | rewire (harness → real `Processor`) |
+| `harness/test_retry_sequences.py` | 9 | C | rewire |
+| `harness/test_scenarios.py` | 16 | C | rewire |
+| `pipeline_tests/test_pipeline_behavior.py` | 17 | C | rewire |
+| `pipeline/test_execution_trace.py` | 13 | C | rewire |
+| `pipeline/test_failure_matrix.py` | 12 | C | rewire |
+| `pipeline/test_idempotency_behavior.py` | 8 | C | rewire |
+| `pipeline/test_invalid_transitions.py` | 6 | C | rewire |
+| `pipeline/test_termination_guarantees.py` | 9 | C | rewire |
+| `property/test_pipeline_properties.py` | 17 | C | rewire |
+| `snapshots/test_parsing_snapshots.py` | 17 | C | rewire |
+| `property/test_parsing_properties.py` | 14 | C (skipped) | rewrite against `ReceiptParser` + fake LLM |
+| `property/test_hashing_properties.py` | 7 | C (own md5 `compute_data_hash`) | rewrite against `core.hashing` |
+| `property/test_validation_properties.py` | 11 | C (tautologies, e.g. `assert total >= 0`) | rewrite against `Receipt` model |
+| `unit/test_env_config.py` | 17 | C (own `ConfigParser`) | rewrite against `OCRConfig` / runtime config |
+| `unit/test_token_aggregation.py` | 10 | C (own `TokenUsage`) | delete; `tracking.TokenUsage` already covered |
+| `unit/test_user_context.py` | 10 | C (own `UserContextManager`) | delete; replace with real `switch_user` tests |
+| `integration/test_user_management.py` | 4 | C (prints, no real calls) | delete |
+| `services/test_batch_service.py` | 12 | C\* | rewire to real `Processor`-backed batch path |
+| `integration/test_integrated_pipeline.py` | 2 | C\* | rewire with the batch path |
+| `integration/test_receipt_processing.py` | 3 | B (monkeypatched real classes) | keep, update to new contract |
+| `pipeline/test_processor_repository_contract.py` | 1 | B | keep |
+| `domain/parsing/test_receipt_parser.py` | 9 | B | keep |
+| `domain/parsing/test_retry_strategies.py` | 6 | B | keep |
+| `domain/parsing/test_unified_parser.py` | 2 | B | keep |
+| `services/ocr/test_fallback.py` / `test_ocr_pipeline.py` / `test_scoring.py` | 31 / 11 / 18 | B (real `OCRService`, mocked EasyOCR/Vision) | keep |
+| `domain/validation/test_validation_service.py` | 13 | A | keep |
+| `pipeline/test_pipeline_helpers.py` | 4 | A | keep |
+| `integration/test_idempotency.py` | 2 | A (real SQLite) | keep; drop its `sys.modules` purge |
+| `integration/test_repository_save.py` | 2 | A | keep |
+| `services/test_retry_service.py` | 16 | A | keep |
+| `services/token_tracking/test_token_tracking.py` | 10 | A | keep |
+| `services/test_file_service.py` | 24 | A, but `FileHandlingService` is used nowhere in `src/` | delete with the dead code |
+| `test_api_response.py` / `test_models.py` | 6 / 11 | A | keep |
+| `integration/test_performance.py` | 0 collected (class isn't `Test*`) | n/a | delete (benchmark script, needs a real DB) |
+| `integration/test_env_setup.py` | 0 collected | n/a | delete (script) |
+
+Totals: 211 / 394 (54%) in group C, plus 14 in C\*. Only the A and B files (about 169 tests) could have caught a
+production regression.
+
+What the C tests miss: `PipelineTestHarness.run()` is its own pipeline with different rules from `Processor`.
+It runs OCR before the duplicate check (`Processor` checks duplicates first), has its own Vision fallback with
+threshold 0.5 (the real fallback is inside `OCRService`, threshold 0.25), and has a validation retry loop
+that picks which stage to retry. `Processor` has none of that.
+
+New bugs found while auditing:
+
+- The real `ValidationService` has neither `validate_receipt` nor `validate`, so `Processor` falls back to
+  an inline stub that always says valid
+- `Processor` wraps `parser.parse_text` in `RetryService`, but `parse_text` never raises, so the retry never
+  fires and an invalid parse goes on to the always-valid stub and is persisted
+
+Backlog item → test that would catch it (none existed for any of them):
+
+| Backlog item | Test to add |
+|---|---|
+| `main.py` never persists / token stubs | end-to-end batch test on temp SQLite with fake OCR + LLM |
+| Retries never fire | `ReceiptParser` test: total mismatch → classifier gets the real message → self-correction runs |
+| `ParsingResult.parsed` type | parser tests assert `Receipt` on every path |
+| Engine per session | session test: same engine for the same URL |
+| EasyOCR unused / wrong OCR stats | `VisionProcessor` test: delegates to `OCRService`, reports the method used |
+| MIME type | Vision request test for png / jpeg / webp |
+| Cross-user `receipt_hash` | repository test: two users save the same image |
+| Destructive migration | migration test on a seeded temp DB copy |
+| Services per image | batch test counting service construction |
+| No real validator in `Processor` | harness rewired to `Processor` with the real `ValidationService` |
+| Missing-file hash, `switch_user`, persist retry on any exception, `max_retries` naming | unit tests in the matching modules |
 
 Plan:
 
-- [ ] Sort every test file: tests real code / real code with fakes only at the edges (LLM, OCR, DB) /
-      tests only fakes or test-local copies
-- [ ] For each file, decide: keep, point at the real code, or delete. The key decision is whether
-      `PipelineTestHarness.run()` should drive the real `Processor` with fakes plugged in
-- [ ] Map the open backlog items to the tests that would catch them, so each fix starts from a failing test
-- [ ] Write the findings up here for review before changing any test files
+- [x] Sort every test file (table above)
+- [x] Decide per file (Plan column)
+- [x] Map backlog items to tests (table above)
+- [x] Write up findings (this section)
 
 ## Audit backlog (2026-12-06)
 
@@ -86,6 +149,8 @@ Critical / high:
 - [ ] `receipts.receipt_hash` is unique across all users (`models.py:69`): the same image from
       two users collides
 - [ ] Reuse services across images instead of building new ones per image in `process_single_image`
+- [ ] `Processor` has no real validator (`ValidationService` lacks `validate_receipt`), so an inline
+      always-valid stub runs instead; its parse retry never fires because `parse_text` never raises
 
 Medium / cleanup:
 
