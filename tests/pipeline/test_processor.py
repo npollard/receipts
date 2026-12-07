@@ -103,6 +103,18 @@ def test_ocr_gives_up_after_three_attempts_and_never_calls_the_llm(harness):
     assert harness.saved_receipts() == []
 
 
+def test_unreadable_image_is_not_retried(harness):
+    from core.exceptions import ImageProcessingError
+
+    image = harness.image()
+    harness.ocr.default = ImageProcessingError("Invalid or corrupted image file")
+
+    result = harness.run(image)
+
+    assert result.status == PipelineStatus.FAILURE
+    assert len(harness.ocr.calls) == 1
+
+
 # -- duplicates -------------------------------------------------------------------
 
 def test_same_image_twice_is_a_duplicate_before_any_paid_call(harness):

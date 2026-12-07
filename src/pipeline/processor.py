@@ -11,7 +11,7 @@ from decimal import Decimal
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
-from core.exceptions import DatabaseConnectionError
+from core.exceptions import DatabaseConnectionError, ImageProcessingError
 from core.hashing import calculate_image_hash
 from domain.models.receipt import Receipt
 from tracking.usage import TokenUsage
@@ -162,6 +162,11 @@ class Processor:
         for attempt in range(1, self.max_ocr_attempts + 1):
             try:
                 text, obs = self.ocr_service.extract_text_with_observability(result.image_path)
+            except ImageProcessingError as e:  # unreadable image: retrying won't help
+                self._trace(result, "OCR", False, attempt, error=str(e))
+                result.status = PipelineStatus.FAILURE
+                result.error = f"OCR failed: {e}"
+                return False
             except Exception as e:
                 last_error = str(e) or type(e).__name__
                 self._trace(result, "OCR", False, attempt, error=last_error)

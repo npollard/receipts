@@ -178,12 +178,22 @@ Critical / high:
       schema migration (G)
 - [x] One cached engine + sessionmaker per DB URL in `session.py`; `close_all_sessions()` disposes them
       (tests: `tests/infrastructure/test_session.py`; conftest disposes engines after each test)
-- [ ] EasyOCR is never used: `VisionProcessor.extract_text` always calls the vision LLM, and the
-      OCR breakdown reports `easyocr` anyway. Route through `OCRService` or update the README
-      (batch now builds the pipeline on `OCRService`; E checks its EasyOCR → Vision behaviour)
-- [ ] Vision requests are always sent as `image/jpeg`, even PNGs
-- [ ] `tests/conftest.py` monkeypatches `OCRService.extract_text` / `extract_text_with_observability`
-      globally, so the real OCR entry points are never tested. Patch per test instead
+- [x] EasyOCR is used: the pipeline runs on `OCRService` (EasyOCR, Vision when quality < 0.25 or
+      EasyOCR errors), matching the README. `VisionProcessor` (`image_processing.py`, Vision-only,
+      with `@tool` on instance methods) deleted, and dropped from `py-modules` in pyproject.
+      Observability reports `vision` (was `fallback`) when Vision supplied the text.
+      Tests: `tests/services/ocr/test_ocr_routing.py`
+- [x] EasyOCR smoke test on `imgs/` (offline: models from `~/.EasyOCR`, downloads disabled, Vision
+      stubbed to fail, OpenAI unroutable; stats only). 5/5 JPGs stay on EasyOCR, quality
+      0.731-0.788 vs threshold 0.25, 285-524 chars, ~15-16 s each on CPU with 1 OCR thread
+      (reader load 1.3 s). So a normal run makes one LLM parse call per image, no Vision calls
+- [x] Vision requests use the file's MIME type (`image_mime_type`), not always `image/jpeg`
+- [x] Removed the global `OCRService` monkeypatch from `tests/conftest.py`; routing is tested with the
+      engines stubbed per instance, pipeline tests use the harness's `ScriptedOCR`
+- [x] A missing / corrupt image no longer costs paid calls: `OCRService` raises `ImageProcessingError`
+      without trying Vision, and `Processor` doesn't retry it (was: EasyOCR twice, then Vision, x3)
+- [x] Importing `ocr_service` after torch had started work crashed (`set_num_interop_threads`);
+      both callers now use `config.runtime_config.limit_torch_threads`
 - [ ] Rewrite the SQLite branch of `migrations/add_idempotency_constraints.py` before anyone runs it:
       it drops the tables, then restores rows with `?` placeholders that `text()` rejects, so
       every row is skipped (data loss)
@@ -223,7 +233,7 @@ Medium / cleanup:
 - [ ] Migrations still use `sys.path.append` and import a nonexistent `database_models` module
       (fold into the migration rewrite)
 - [ ] Prune about 30 redundant indexes on `receipts` / `line_items`
-- [ ] `@tool` applied to instance methods (`image_processing.py`; the parser one is gone): these can't work as tools
+- [x] `@tool` applied to instance methods: both are gone (`VisionProcessor` deleted)
 - [ ] Dead / "backward-compat" code: `DatabaseConnection`, `InMemoryRepository`, duplicate
       `process_single_image`, `parse_with_usage_tracking`, the old `print_*` helpers
 - [ ] Replace `datetime.utcnow()` (deprecated)

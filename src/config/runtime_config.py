@@ -188,6 +188,19 @@ def reset_runtime_config() -> None:
     _runtime_config = None
 
 
+def limit_torch_threads(torch_module, threads: int) -> None:
+    """Cap torch's intra-op threads and disable inter-op parallelism.
+
+    Torch accepts set_num_interop_threads only once per process and only before parallel
+    work starts; later calls raise RuntimeError, which is ignored here.
+    """
+    torch_module.set_num_threads(threads)
+    try:
+        torch_module.set_num_interop_threads(1)
+    except RuntimeError:
+        pass
+
+
 def enforce_thread_limits(config: Optional[RuntimeConfig] = None) -> None:
     """Enforce thread limits at application entrypoint
     
@@ -211,12 +224,7 @@ def enforce_thread_limits(config: Optional[RuntimeConfig] = None) -> None:
     # Configure torch if already imported, otherwise it will respect env vars
     if "torch" in sys.modules:
         import torch
-        torch.set_num_threads(config.torch_threads)
-        try:
-            torch.set_num_interop_threads(1)  # Prevent interop parallelism
-        except RuntimeError:
-            # Torch allows this only once, before any parallel work (e.g. a second call)
-            pass
+        limit_torch_threads(torch, config.torch_threads)
     
     # Log enforcement
     import logging

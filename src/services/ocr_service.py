@@ -5,6 +5,7 @@ All OCR operations respect the centralized RuntimeConfig.
 """
 
 import re
+import mimetypes
 import os
 import sys
 import time
@@ -26,8 +27,8 @@ if "OPENBLAS_NUM_THREADS" not in os.environ:
 try:
     import torch
     # Enforce thread limits on torch
-    torch.set_num_threads(int(os.environ.get("OMP_NUM_THREADS", "1")))
-    torch.set_num_interop_threads(1)
+    from config.runtime_config import limit_torch_threads
+    limit_torch_threads(torch, int(os.environ.get("OMP_NUM_THREADS", "1")))
     is_mps = torch.backends.mps.is_available()
     if is_mps:
         # Suppress pin_memory warning on MPS devices
@@ -57,7 +58,7 @@ logger = get_ocr_logger(__name__)
 @dataclass
 class OCRObservability:
     """Observability data for OCR operations"""
-    method: str  # 'easyocr', 'vision', 'fallback'
+    method: str  # 'easyocr', 'vision' (EasyOCR quality too low or EasyOCR failed), 'comparison'
     start_time: float
     end_time: float
     quality_score: float
@@ -82,6 +83,12 @@ class OCRObservability:
             'confidence_threshold': self.confidence_threshold,
             'attempted_methods': self.attempted_methods,
         }
+
+
+def image_mime_type(image_path: str) -> str:
+    """MIME type for a Vision request, from the file extension (JPEG when unknown)."""
+    guessed, _ = mimetypes.guess_type(str(image_path))
+    return guessed if guessed and guessed.startswith("image/") else "image/jpeg"
 
 
 class OCRService(ImageProcessingInterface):
@@ -309,7 +316,7 @@ class OCRService(ImageProcessingInterface):
         """Log error handling information"""
         logger.debug("--- ERROR HANDLING ---")
         logger.debug(f"Error: {str(error)}")
-        logger.debug("Initiating emergency fallback to basic EasyOCR")
+        logger.debug("Falling back to Vision OCR")
 
     def _log_catastrophic_failure(self, primary_error: Exception, fallback_error: Exception):
         """Log catastrophic failure information"""
@@ -374,7 +381,7 @@ class OCRService(ImageProcessingInterface):
             self._log_quality_breakdown(vision_reasoning, "VISION OCR")
             self._log_final_decision("VISION OCR", "EasyOCR quality below threshold")
 
-        return vision_text, 'fallback', vision_quality_score, attempted_methods
+        return vision_text, 'vision', vision_quality_score, attempted_methods
 
     def _use_easyocr_result(self, easyocr_text: str, quality_score: float, attempted_methods: List[str]) -> Tuple[str, str, float, List[str]]:
         """Use EasyOCR result when quality is acceptable
@@ -390,36 +397,27 @@ class OCRService(ImageProcessingInterface):
         return easyocr_text, 'easyocr', quality_score, attempted_methods
 
     def _handle_extraction_error(self, error: Exception, image_path: str, attempted_methods: List[str]) -> Tuple[str, str, float, List[str]]:
-        """Handle extraction errors with fallback mechanisms
+        """EasyOCR failed: a missing or unreadable image is final; anything else gets one Vision attempt.
 
         Returns: (text, method, quality_score, attempted_methods)
         """
-        logger.error(f"Error in quality-based OCR extraction for {image_path}: {str(error)}")
+        logger.error(f"EasyOCR failed for {image_path}: {error}")
+        if isinstance(error, ImageProcessingError):
+            raise error
 
         if self.debug_ocr:
             self._log_error_handling(error)
 
-        # Standard fallback to basic EasyOCR without quality scoring
+        attempted_methods.append("vision")
         try:
-            easyocr_text = self._extract_easyocr_text(image_path)
-            easyocr_quality = self.score_ocr_quality(easyocr_text)
-            return easyocr_text, 'easyocr', easyocr_quality, attempted_methods
-        except Exception as fallback_error:
-            logger.error(f"Fallback EasyOCR also failed for {image_path}: {str(fallback_error)}")
-
+            vision_text = self._extract_vision_text(image_path)
+        except Exception as vision_error:
             if self.debug_ocr:
-                self._log_catastrophic_failure(error, fallback_error)
-
-            # Final fallback to Vision OCR
-            try:
-                logger.warning(f"Attempting final Vision OCR fallback for {image_path}")
-                vision_text = self._extract_vision_text(image_path)
-                vision_quality = self.score_ocr_quality(vision_text)
-                attempted_methods.append("vision")
-                return vision_text, 'fallback', vision_quality, attempted_methods
-            except Exception as vision_error:
-                logger.error(f"Final Vision OCR fallback also failed for {image_path}: {str(vision_error)}")
-                raise TextExtractionError(f"All OCR methods failed for {image_path}. Primary error: {str(error)}, EasyOCR fallback: {str(fallback_error)}, Vision fallback: {str(vision_error)}")
+                self._log_catastrophic_failure(error, vision_error)
+            raise TextExtractionError(
+                f"All OCR methods failed for {image_path}. EasyOCR: {error}; Vision: {vision_error}"
+            ) from vision_error
+        return vision_text, 'vision', self.score_ocr_quality(vision_text), attempted_methods
 
     def _extract_with_comparison(self, image_path: str) -> str:
         """Extract text using both EasyOCR and OpenAI Vision for comparison"""
@@ -459,7 +457,7 @@ class OCRService(ImageProcessingInterface):
                     {
                         "type": "image_url",
                         "image_url": {
-                            "url": f"data:image/jpeg;base64,{base64_image}",
+                            "url": f"data:{image_mime_type(image_path)};base64,{base64_image}",
                             "detail": "auto"
                         }
                     }
