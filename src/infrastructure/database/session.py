@@ -5,10 +5,12 @@ consistent transaction management across all database operations.
 """
 
 import logging
+import threading
 from contextlib import contextmanager
-from typing import Generator, Optional
+from typing import Dict, Generator, Optional
 
 from sqlalchemy import create_engine
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -18,35 +20,44 @@ from core.exceptions import DatabaseConnectionError
 logger = logging.getLogger(__name__)
 
 
-def get_engine(database_url: Optional[str] = None):
-    """Create engine for the specified database URL.
+_engines: Dict[str, Engine] = {}
+_session_factories: Dict[str, sessionmaker] = {}
+_lock = threading.Lock()
+
+
+def get_engine(database_url: Optional[str] = None) -> Engine:
+    """Return the engine for a database URL, creating it once per URL per process.
 
     Args:
         database_url: Database URL. If None, uses global DATABASE_URL.
-
-    Returns:
-        SQLAlchemy engine instance
     """
     url = database_url or DATABASE_URL
-    return create_engine(url)
+    engine = _engines.get(url)
+    if engine is None:
+        with _lock:
+            engine = _engines.get(url)
+            if engine is None:
+                engine = create_engine(url)
+                _engines[url] = engine
+    return engine
 
 
-def get_session_factory(database_url: Optional[str] = None):
-    """Create session factory for the specified database URL.
-
-    Args:
-        database_url: Database URL. If None, uses global DATABASE_URL.
-
-    Returns:
-        sessionmaker bound to the engine
-    """
-    engine = get_engine(database_url)
-    return sessionmaker(
-        autocommit=False,
-        autoflush=False,
-        expire_on_commit=False,
-        bind=engine
-    )
+def get_session_factory(database_url: Optional[str] = None) -> sessionmaker:
+    """Return the cached session factory bound to the URL's engine."""
+    url = database_url or DATABASE_URL
+    factory = _session_factories.get(url)
+    if factory is None:
+        with _lock:
+            factory = _session_factories.get(url)
+            if factory is None:
+                factory = sessionmaker(
+                    autocommit=False,
+                    autoflush=False,
+                    expire_on_commit=False,
+                    bind=get_engine(url),
+                )
+                _session_factories[url] = factory
+    return factory
 
 
 @contextmanager
@@ -110,9 +121,7 @@ def create_tables(database_url: Optional[str] = None):
         database_url: Database URL. If None, uses global DATABASE_URL.
     """
     from .models import Base
-    engine = get_engine(database_url)
-    Base.metadata.create_all(bind=engine)
-    engine.dispose()
+    Base.metadata.create_all(bind=get_engine(database_url))
     logger.info(f"Database tables created for {database_url or DATABASE_URL}")
 
 
@@ -121,9 +130,11 @@ create_tables_for_url = create_tables
 
 
 def close_all_sessions():
-    """Close all sessions and dispose of cached engines.
-
-    Note: Since engines are now created per-URL, this clears any
-    cached engines that might be stored externally.
-    """
-    logger.info("Database engines disposed")
+    """Dispose of every cached engine (closing pooled connections) and forget them."""
+    with _lock:
+        engines = list(_engines.values())
+        _engines.clear()
+        _session_factories.clear()
+    for engine in engines:
+        engine.dispose()
+    logger.debug(f"Disposed {len(engines)} database engine(s)")

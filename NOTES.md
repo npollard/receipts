@@ -150,10 +150,13 @@ Critical / high:
       a `RetryService` method that doesn't exist). Tests: `tests/domain/parsing/test_validation_driven_retry.py`
 - [ ] Cost estimates are 1000x too high: `tracking/usage.py` treats OpenAI's per-1M-token prices
       as per-1K (e.g. gpt-4o-mini $0.15 / $0.60). Fix with the token-usage work
-- [ ] Use one cached engine per DB URL in `session.py` (currently `create_engine` per session)
+- [x] One cached engine + sessionmaker per DB URL in `session.py`; `close_all_sessions()` disposes them
+      (tests: `tests/infrastructure/test_session.py`; conftest disposes engines after each test)
 - [ ] EasyOCR is never used: `VisionProcessor.extract_text` always calls the vision LLM, and the
       OCR breakdown reports `easyocr` anyway. Route through `OCRService` or update the README
 - [ ] Vision requests are always sent as `image/jpeg`, even PNGs
+- [ ] `tests/conftest.py` monkeypatches `OCRService.extract_text` / `extract_text_with_observability`
+      globally, so the real OCR entry points are never tested. Patch per test instead
 - [ ] Rewrite the SQLite branch of `migrations/add_idempotency_constraints.py` before anyone runs it:
       it drops the tables, then restores rows with `?` placeholders that `text()` rejects, so
       every row is skipped (data loss)

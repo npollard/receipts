@@ -52,3 +52,14 @@ def _create_mock_ocr_response():
 from services.ocr_service import OCRService
 OCRService.extract_text = lambda self, image_path, use_vision_fallback=False: "FAKE OCR TEXT FOR TESTING - Sample receipt content"
 OCRService.extract_text_with_observability = lambda self, image_path, use_vision_fallback=False: _create_mock_ocr_response()
+
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _dispose_cached_db_engines():
+    """Tests create many temp SQLite files; drop cached engines after each one."""
+    yield
+    from infrastructure.database.session import close_all_sessions
+    close_all_sessions()
