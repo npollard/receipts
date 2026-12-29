@@ -328,6 +328,84 @@ def test_no_vision_means_no_vision_tokens(harness):
     assert (result.token_usage.input_tokens, result.token_usage.output_tokens) == (100, 20)
 
 
+def test_good_ocr_with_invalid_parse_does_not_call_vision(harness):
+    """Vision costs ~10x a parse; with good OCR text, text-only retries are all we try."""
+    image = harness.image()
+    harness.ocr.then_text(OCR_TEXT, quality=0.9)
+    harness.ocr.vision_text = OCR_TEXT
+    harness.llm.then_json(receipt_json(30.00, 3.49, 2.50))   # off by 24.01: large
+    harness.llm.then_json(receipt_json(40.00, 3.49, 2.50))   # focused-context retry: still wrong
+
+    result = harness.run(image)
+
+    assert harness.ocr.vision_calls == []
+    assert result.retries == ["RAG_FOCUSED_CONTEXT"]
+    assert "OCR_FALLBACK" not in result.retries
+    assert len(harness.llm.prompts) == 2
+    assert result.status == PipelineStatus.PARTIAL
+    assert result.ocr_attempted_methods == ["easyocr"]
+
+
+def test_quality_exactly_at_the_threshold_does_not_call_vision(harness):
+    image = harness.image()
+    harness.ocr.then_text(OCR_TEXT, quality=0.25)
+    harness.ocr.vision_text = OCR_TEXT
+    harness.llm.then_json(receipt_json(30.00, 3.49, 2.50))
+    harness.llm.then_json(receipt_json(40.00, 3.49, 2.50))
+
+    result = harness.run(image)
+
+    assert harness.ocr.vision_calls == []
+    assert "OCR_FALLBACK" not in result.retries
+
+
+def test_low_quality_ocr_with_invalid_parse_still_calls_vision(harness):
+    image = harness.image()
+    harness.ocr.then_text("M1LK 3.49 BREAD 2.50 T0TAL 30", quality=0.1)
+    harness.ocr.vision_text = OCR_TEXT
+    harness.llm.then_json(receipt_json(30.00, 3.49, 2.50))   # large
+    harness.llm.then_json(receipt_json(40.00, 3.49, 2.50))   # focused-context retry
+    harness.llm.then_json(receipt_json(5.99, 3.49, 2.50))    # after Vision: valid
+
+    result = harness.run(image)
+
+    assert harness.ocr.vision_calls == [image]
+    assert result.retries == ["RAG_FOCUSED_CONTEXT", "OCR_FALLBACK"]
+    assert result.status == PipelineStatus.SUCCESS
+
+
+def test_parser_uses_the_quality_the_ocr_stage_measured(harness):
+    """The processor passes the OCR stage's quality in; the parser doesn't re-score the text."""
+    image = harness.image()
+    harness.ocr.then_text(OCR_TEXT, quality=0.9)
+    harness.ocr.score_ocr_quality = lambda text: 0.0   # a re-score would say "low"
+    harness.ocr.vision_text = OCR_TEXT
+    harness.llm.then_text("{}")                         # empty extraction
+
+    result = harness.run(image)
+
+    assert harness.ocr.vision_calls == []
+    assert result.retries == []
+
+
+@pytest.mark.parametrize("score, vision_called", [(0.9, False), (0.1, True)])
+def test_ocr_without_observability_is_scored_by_the_processor(harness, score, vision_called):
+    image = harness.image()
+    harness.ocr.extract_text_with_observability = (
+        lambda path, use_vision_fallback=False: (harness.ocr.vision_text, None) if use_vision_fallback
+        else ("M1LK 3.49 BREAD 2.50 T0TAL 30", None))
+    harness.ocr.score_ocr_quality = lambda text: score
+    harness.ocr.vision_text = OCR_TEXT
+    harness.llm.then_json(receipt_json(30.00, 3.49, 2.50))
+    harness.llm.then_json(receipt_json(40.00, 3.49, 2.50))
+    harness.llm.then_json(receipt_json(5.99, 3.49, 2.50))
+
+    result = harness.run(image)
+
+    assert result.ocr_quality == score
+    assert ("OCR_FALLBACK" in result.retries) is vision_called
+
+
 def test_empty_reply_with_zero_total_is_a_failure_and_not_saved(harness):
     """{"items": [], "total": 0} used to be saved as PARTIAL while saying nothing was extracted."""
     image = harness.image()

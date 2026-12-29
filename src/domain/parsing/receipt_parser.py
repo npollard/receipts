@@ -64,8 +64,8 @@ class ReceiptParser(ReceiptParsingInterface):
     `parse_text` makes one LLM call. `parse_with_validation_driven_retry` makes the
     first call and then, depending on how validation failed, up to
     MAX_VALIDATION_RETRIES more: LLM self-correction (small/medium total mismatch),
-    a focused-context re-parse (medium/large), and re-OCR with Vision (low OCR
-    quality, or medium/large errors). A reply with no items or total counts as an
+    a focused-context re-parse (medium/large), and re-OCR with Vision (only when OCR
+    quality is below LOW_OCR_QUALITY). A reply with no items or total counts as an
     "empty" failure, retried only through re-OCR. Neither method raises.
     """
 
@@ -111,7 +111,8 @@ Expected JSON format:
             ocr_service=self.ocr_service,
         )
 
-    def parse_with_validation_driven_retry(self, ocr_text: str, image_path: str = None) -> ParsingResult:
+    def parse_with_validation_driven_retry(self, ocr_text: str, image_path: str = None,
+                                           ocr_quality: Optional[float] = None) -> ParsingResult:
         """Parse, then retry according to the validation error. Never raises.
 
         Returns the first valid result. Otherwise returns the best invalid attempt by
@@ -119,6 +120,10 @@ Expected JSON format:
         any JSON; `ocr_text` / `ocr_method` set when that attempt was parsed from re-OCR text).
         `token_usage` covers every parse call, `vision_usage` every Vision re-OCR;
         `retries` lists the strategies used.
+
+        `ocr_quality` is the score the OCR stage measured for `ocr_text`; when it isn't
+        given, the text is scored here. Vision re-OCR (OCR_FALLBACK) runs only when it is
+        below LOW_OCR_QUALITY.
         """
         self.current_retries = []
         strategies = self._retry_strategies()
@@ -168,11 +173,12 @@ Expected JSON format:
                     return finish(result)
 
             if retries_left and image_path and self.ocr_service:
-                # Re-OCR with Vision when the text is poor, or when text-only retries
-                # could not fix a medium/large error. An "empty" extraction from good
-                # OCR text is not retried: the image probably isn't a receipt.
-                low_quality = self.ocr_service.score_ocr_quality(ocr_text) < LOW_OCR_QUALITY
-                if low_quality or severity in ("medium", "large"):
+                # Re-OCR with Vision only when the OCR text is poor. A Vision call costs
+                # about 10x a parse, so with good text (whatever the error, including an
+                # empty extraction) the text-only retries above are all we try.
+                if ocr_quality is None:
+                    ocr_quality = self.ocr_service.score_ocr_quality(ocr_text)
+                if ocr_quality < LOW_OCR_QUALITY:
                     retries_left -= 1
                     result = strategies.ocr_fallback_retry(image_path, error_info)
                     if record(result):

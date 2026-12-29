@@ -8,10 +8,17 @@ app edits this file; CLI prompts end with "Don't edit docs/dev-notes.md".
 
 ## Current state (2026-12-28)
 
-- Branch `overnight/audit-fixes`, all audit fixes committed; `master` hasn't changed since the audit
-- Tests: 267 passed, 0 failed. Fakes only for OCR and the LLM; no test can reach OpenAI (conftest
+- On `master`: `overnight/audit-fixes` was fast-forward merged on 2026-12-28. From now on, use one
+  short-lived branch per piece of work, merged with `--ff-only`
+- Tests: 277 passed, 0 failed. Fakes only for OCR and the LLM; no test can reach OpenAI (conftest
   sets a fake key and an unroutable base URL)
-- Uncommitted (CLI, 2026-12-28), two rounds:
+- Uncommitted on `master` (CLI, 2026-12-28):
+  - Default OCR confidence threshold 0.3 (was 0.7)
+  - Vision re-OCR (`OCR_FALLBACK`) only when OCR quality is below 0.25. The processor passes the
+    OCR stage's quality to the parser (`ocr_quality`); before, the parser re-scored the text and
+    also called Vision on any medium/large total mismatch
+- Next prompt (written, not run yet): track all cost in a `processing_runs` table (see Findings)
+- Committed and merged (2026-12-28):
   - OCR line breaks kept through normalization
   - Parser re-OCR (Vision) reported as `easyocr → vision`, and its text stored when it won
   - GPU on by default when MPS or CUDA is available (`OCR_USE_GPU` overrides);
@@ -26,15 +33,14 @@ app edits this file; CLI prompts end with "Don't edit docs/dev-notes.md".
   `receipts.backup-20261228.db` (git ignores it via `*.db`)
 - Default run mode `dev`: 1 worker, GPU when available (EasyOCR about 3–5 s per image on MPS vs
   about 14 s on CPU, same output). Overrides: `OCR_USE_GPU`, `OCR_THREADS`, `MAX_WORKERS`,
-  `EXECUTION_MODE=local|cloud`, `OCR_CONFIDENCE_THRESHOLD` (default 0.7)
-- Cost per image: one gpt-4o-mini parse is about 1k in / 200–600 out tokens (about $0.0003). Vision
-  runs below OCR quality 0.25 and on every `OCR_FALLBACK` retry whatever the quality; estimated
-  about 25k input tokens (about $0.004) per full-size photo. Now counted, so the next run shows the
-  real number; compare with the OpenAI usage page
+  `EXECUTION_MODE=local|cloud`, `OCR_CONFIDENCE_THRESHOLD` (default 0.3)
+- Cost per image: one gpt-4o-mini parse is about 400–1,600 in / 100–600 out tokens (about
+  $0.0001–0.0005). Vision only below OCR quality 0.25: 25,547 input tokens per call (measured),
+  about $0.0038. All 5 local images score 0.73+, so a run should make no Vision calls
 
 ## Open decisions
 
-- [ ] Merge `overnight/audit-fixes` into `master`, or keep the branch (then `git checkout master`)
+- None right now
 
 ## Roadmap
 
@@ -56,31 +62,38 @@ Phase 0: first real run
 - [x] GPU run, `--no-db` (2026-12-28, with the newline and re-OCR reporting fixes): 1 success,
       3 partial, 1 failed. 57 s (11.4 s/image, vs 24 s on CPU) with 2 Vision calls included.
       Quality scores identical to CPU, so MPS gives the same OCR text about twice as fast
+- [x] Confidence threshold comparison, GPU, `--no-db`, all fixes in (2026-12-28):
+
+      | Threshold | Success | Partial | Failed | Vision calls | Tokens | Cost    | Time  |
+      |-----------|---------|---------|--------|--------------|--------|---------|-------|
+      | 0.7       | 1       | 2       | 2      | 2            | 58,152 | $0.0096 | 61 s  |
+      | 0.3       | 3       | 2       | 0      | 1            | 33,428 | $0.0061 | 55 s  |
+
+      At 0.3 both former empty extractions now extract (one success, one partial), the long
+      receipt succeeds with all its items, and 3 receipts pass on the first parse (400–550 input
+      tokens, no retries). One receipt stays partial at both thresholds with a small mismatch (it
+      also flipped between success and partial across earlier runs: LLM variation). Item text is
+      noisier at 0.3 (stray case/characters). One run each on 5 images, so Phase 1 must confirm
 - [ ] Run it again with the database: the 3 saved should come back as duplicates with 0 tokens;
       failed images are processed again (failures aren't saved, so they never count as duplicates)
 
 Findings (record stats only, never receipt contents):
 
-- [ ] OCR confidence filter drops item names. Boxes below confidence 0.7 are discarded before rows
-      are built: 42% of all boxes (191 of 455) across the 5 images, including 110 with words.
-      Prices tend to clear 0.7, names don't, so only 50% of price rows have any words. At 0.5 it's
-      76%, at 0.3 87%; quality scores barely move (0.73–0.87), so nothing extra goes to Vision.
-      Row grouping itself is fine (center grouping adds little and merges rows on one image).
-      Next: compare runs at `OCR_CONFIDENCE_THRESHOLD=0.3` and the default 0.7, then make it the
-      default if it wins. Likely the real cause of the empty extractions
-- [ ] Empty extractions (2 images, good OCR quality): line breaks were dropped (fixed) and names
-      are filtered out (above). If they're still empty at 0.3, consider one text-only retry with a
-      "this is a receipt, order may be jumbled" prompt, only when the text looks like a receipt
-      (≥3 prices plus a total-type word), about $0.0003
-- [ ] Decide: should `OCR_FALLBACK` call Vision when OCR quality is good? It's the main cost.
-      Options: gate it on quality, keep it, or send images at `detail: low` (much cheaper, maybe
-      less accurate; measure in Phase 2). Decide once a run shows real Vision token counts
-- [ ] Decide: usage tracking for failures. "Saved usage" sums only saved receipts, so failed parses
-      (and their Vision calls) are missing. CLI proposal: a `processing_runs` table (one row per
-      image that reaches OCR: outcome, parse tokens, Vision tokens, cost, error, receipt id), summed
-      for "Saved usage"; `migrate_schema.py` needs a copy block for it, or bring Alembic forward
-- [ ] 1 partial on a long receipt: stated total far above the item sum in both runs. Lines are
-      missed; a candidate for the vision-only comparison
+- [x] 0.3 is the default OCR confidence threshold (uncommitted). The 0.7 filter dropped 42% of
+      boxes, mostly item names (only 50% of price rows had words; 87% at 0.3), and was the real
+      cause of the empty extractions, so the extra-retry idea is shelved
+- [x] `OCR_FALLBACK` calls Vision only on low OCR quality (uncommitted). Vision was 80% of the 0.7
+      run's cost and 63% of the 0.3 run's, and in the 0.3 run its one call didn't win. Cheaper
+      Vision (downscale / `detail: low`) goes to Phase 2
+- [ ] Double Vision call: if the OCR stage already fell back to Vision and that text still scores
+      below 0.25, `OCR_FALLBACK` sends the same image to Vision again (another $0.0038). Skip the
+      re-OCR when the text already came from Vision. Small; fold into a later prompt
+- [ ] Track all cost, failures included. Decided 2026-12-28: the point of usage tracking is "how much
+      does running the app cost", so every paid call counts. "Saved usage" sums only saved receipts
+      today, so failed parses (and their Vision calls) are missing. Plan: a `processing_runs`
+      table (one row per image that reaches OCR: outcome, parse tokens, Vision tokens, cost, error,
+      receipt id), summed for "Saved usage"; `migrate_schema.py` creates it, keeps it through
+      rebuilds and backfills one run per existing receipt. Alembic stays in Phase 3
 - [ ] A success contained a non-item label as an item, with the sum still matching. Validation only
       checks that items add up to the total, so wrong item text passes. Phase 1's eval has to
       catch this

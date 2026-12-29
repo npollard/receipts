@@ -136,7 +136,8 @@ class Processor:
         if not self._ocr(result):
             return
 
-        parsing = self.parser.parse_with_validation_driven_retry(result.ocr_text, path)
+        parsing = self.parser.parse_with_validation_driven_retry(
+            result.ocr_text, path, ocr_quality=result.ocr_quality)
         result.raw_data = parsing.raw_data
         result.retries = list(parsing.retries or [])
         parse_usage = parsing.token_usage or TokenUsage()
@@ -193,6 +194,8 @@ class Processor:
                 result.ocr_attempted_methods = list(obs.attempted_methods or [])
                 result.ocr_duration_ms += obs.duration_ms
             if text and text.strip():
+                if obs is None:  # no measurement from the OCR service: score the text here
+                    result.ocr_quality = self.ocr_service.score_ocr_quality(text)
                 result.ocr_text = text
                 self._trace(result, "OCR", True, attempt, method=result.ocr_method, quality=result.ocr_quality)
                 return True

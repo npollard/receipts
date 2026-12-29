@@ -32,7 +32,7 @@ class OCRConfig:
     # OCR Engine Settings
     use_gpu: Optional[bool] = None  # None: on when MPS or CUDA is available (gpu_available())
     languages: list = None
-    confidence_threshold: float = 0.7
+    confidence_threshold: float = 0.3  # EasyOCR boxes below this are dropped (0.7 dropped many item names)
     
     # Quality and Fallback Settings
     quality_threshold: float = 0.25  # Default threshold for fallback to Vision OCR
@@ -66,7 +66,7 @@ class OCRConfig:
         Environment Variables:
         - OCR_USE_GPU: GPU acceleration (true/false); unset: on when MPS or CUDA is available
         - OCR_LANGUAGES: Comma-separated language codes (e.g., "en,ch")
-        - OCR_CONFIDENCE_THRESHOLD: Minimum confidence score (0.0-1.0)
+        - OCR_CONFIDENCE_THRESHOLD: Minimum EasyOCR box confidence to keep (0.0-1.0, default 0.3)
         - OCR_QUALITY_THRESHOLD: Quality threshold for fallback (0.0-1.0)
         - OCR_DEBUG: Enable debug logging (true/false)
         - OCR_DEBUG_OCR: Enable OCR decision debug (true/false)
@@ -77,7 +77,7 @@ class OCRConfig:
         return cls(
             use_gpu=cls._get_bool_env('OCR_USE_GPU', None),
             languages=cls._get_list_env('OCR_LANGUAGES', ['en']),
-            confidence_threshold=cls._get_float_env('OCR_CONFIDENCE_THRESHOLD', 0.7),
+            confidence_threshold=cls._get_float_env('OCR_CONFIDENCE_THRESHOLD', 0.3),
             quality_threshold=cls._get_float_env('OCR_QUALITY_THRESHOLD', 0.25),
             debug=cls._get_bool_env('OCR_DEBUG', False),
             debug_ocr=cls._get_bool_env('OCR_DEBUG_OCR', False),
@@ -100,7 +100,7 @@ class OCRConfig:
         return cls(
             use_gpu=config_dict.get('use_gpu'),
             languages=config_dict.get('languages', ['en']),
-            confidence_threshold=config_dict.get('confidence_threshold', 0.7),
+            confidence_threshold=config_dict.get('confidence_threshold', 0.3),
             quality_threshold=config_dict.get('quality_threshold', 0.25),
             debug=config_dict.get('debug', False),
             debug_ocr=config_dict.get('debug_ocr', False),
