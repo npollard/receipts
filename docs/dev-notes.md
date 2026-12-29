@@ -12,20 +12,18 @@ app edits this file; CLI prompts end with "Don't edit docs/dev-notes.md".
   short-lived branch per piece of work, merged with `--ff-only`
 - Tests: 295 passed, 0 failed. Fakes only for OCR and the LLM; no test can reach OpenAI (conftest
   sets a fake key and an unroutable base URL)
-- Uncommitted on `master` (CLI, 2026-12-28):
+- Committed on `master` (2026-12-28):
   - `processing_runs` table: one row per image that reached OCR (success / partial / failure /
     duplicate-by-content), with parse and Vision tokens, cost, error, receipt id. Duplicates
     caught by image hash before OCR aren't recorded (free). A failed write is logged, never fails
-    the image. "Saved usage (all runs)" now sums these rows, so failures and Vision count
+    the image. "Saved usage (all runs)" sums these rows, so failures and Vision count
   - `migrate_schema.py` creates the table, keeps its rows through rebuilds, and backfills one run
     per saved receipt without one (also on an otherwise current schema)
   - No second Vision call when the OCR stage's text already came from Vision (`ocr_method`
     passed to the parser)
-- `receipts.db` needs migrating for `processing_runs` (backfill of the 3 saved receipts). Earlier
-  failed parses were never stored, so they can't be recovered; counting starts with the next run
-- Committed on `master` (2026-12-28): default OCR confidence threshold 0.3; Vision re-OCR only
-  when OCR quality is below 0.25 (the processor passes the OCR stage's quality to the parser)
-- Committed and merged (2026-12-28):
+  - Default OCR confidence threshold 0.3; Vision re-OCR only when OCR quality is below 0.25 (the
+    processor passes the OCR stage's quality to the parser)
+- Earlier, committed and merged (2026-12-28):
   - OCR line breaks kept through normalization
   - Parser re-OCR (Vision) reported as `easyocr → vision`, and its text stored when it won
   - GPU on by default when MPS or CUDA is available (`OCR_USE_GPU` overrides);
@@ -35,9 +33,12 @@ app edits this file; CLI prompts end with "Don't edit docs/dev-notes.md".
     items), not the latest
   - Vision tokens counted in per-receipt and per-run tokens and cost, also shown separately
     ("Vision (included above)"). Saved receipts store the combined number; the split isn't saved
-- `receipts.db` (repo root, the default `DATABASE_URL`) on the current schema: 1 user, 3 receipts
-  (2 success, 1 partial) from the first real run. Pre-migration backup:
-  `receipts.backup-20261228.db` (git ignores it via `*.db`)
+- `receipts.db` (repo root, the default `DATABASE_URL`) on the current schema (migrated
+  2026-12-28): 1 user, 3 receipts (2 success, 1 partial) from the first real run, 7 line items,
+  3 backfilled processing runs. Backups (git ignores them via `*.db`):
+  `receipts.backup-20261228.db` (before the first migration) and
+  `receipts.backup-20261228-212822.db` (before `processing_runs`). Failed parses before this
+  were never stored, so cost tracking of failures starts with the next run
 - Default run mode `dev`: 1 worker, GPU when available (EasyOCR about 3–5 s per image on MPS vs
   about 14 s on CPU, same output). Overrides: `OCR_USE_GPU`, `OCR_THREADS`, `MAX_WORKERS`,
   `EXECUTION_MODE=local|cloud`, `OCR_CONFIDENCE_THRESHOLD` (default 0.3)
@@ -81,9 +82,13 @@ Phase 0: first real run
       tokens, no retries). One receipt stays partial at both thresholds with a small mismatch (it
       also flipped between success and partial across earlier runs: LLM variation). Item text is
       noisier at 0.3 (stray case/characters). One run each on 5 images, so Phase 1 must confirm
-- [ ] Migrate `receipts.db` (`--dry-run` first), then run with the database: the 3 saved come
-      back as duplicates with 0 tokens; the 2 never-saved images are processed (and now recorded
-      in `processing_runs`). "Saved usage" should show the 3 backfilled runs plus the new ones
+- [x] Migrate `receipts.db` for `processing_runs` (2026-12-28): 3 runs backfilled, row counts
+      unchanged otherwise; a second run reports "already matches the current schema"
+- [x] Run with the database (2026-12-28, GPU, 0.3): 3 duplicates with 0 tokens, the 2
+      never-saved images processed (1 success on the first parse, 1 partial after a
+      focused-context retry), no Vision calls. 2,903 tokens, $0.0008, 23.3 s (4.7 s/image incl.
+      the skipped duplicates). Saved usage: 5 runs (3 success, 2 partial), 7,923 tokens, $0.0021,
+      matching the 3 backfilled runs plus the 2 new ones. Phase 0 done
 
 Findings (record stats only, never receipt contents):
 
@@ -93,17 +98,21 @@ Findings (record stats only, never receipt contents):
 - [x] `OCR_FALLBACK` calls Vision only on low OCR quality. Vision was 80% of the 0.7
       run's cost and 63% of the 0.3 run's, and in the 0.3 run its one call didn't win. Cheaper
       Vision (downscale / `detail: low`) goes to Phase 2
-- [x] Double Vision call fixed (uncommitted): no `OCR_FALLBACK` when the OCR text already came
-      from Vision
-- [x] Track all cost, failures included (uncommitted; `receipts.db` still to migrate). Decided 2026-12-28: the point of usage tracking is "how much
-      does running the app cost", so every paid call counts. "Saved usage" sums only saved receipts
-      today, so failed parses (and their Vision calls) are missing. Plan: a `processing_runs`
-      table (one row per image that reaches OCR: outcome, parse tokens, Vision tokens, cost, error,
-      receipt id), summed for "Saved usage"; `migrate_schema.py` creates it, keeps it through
-      rebuilds and backfills one run per existing receipt. Alembic stays in Phase 3
+- [x] Double Vision call fixed: no `OCR_FALLBACK` when the OCR text already came from Vision
+- [x] Track all cost, failures included (decided 2026-12-28: the point of usage tracking is "how
+      much does running the app cost", so every paid call counts). Done with the
+      `processing_runs` table; backfilled runs have no Vision split (all counted as parse).
+      Alembic stays in Phase 3
 - [ ] A success contained a non-item label as an item, with the sum still matching. Validation only
       checks that items add up to the total, so wrong item text passes. Phase 1's eval has to
       catch this
+- [ ] The partial in the database run had a large mismatch (items summed to about 60% of the
+      total), with discount lines parsed as positive-priced items. Whether discounts should be
+      negative items, or folded into the item they reduce, is a prompt/schema question for Phase 1
+      (the eval set needs receipts with discounts)
+- [ ] Batch summary cosmetics: "Success Rate" counts duplicates in the denominator (20% here,
+      though nothing failed), and duplicate receipts print empty OCR / total / item sections plus
+      the pipeline banner. Small; fold into a later prompt
 
 Phase 1: evaluation
 
