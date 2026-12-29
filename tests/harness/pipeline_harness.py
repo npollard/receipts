@@ -19,7 +19,9 @@ from typing import Any, Dict, List, Optional, Union
 from domain.parsing.receipt_parser import ReceiptParser
 from domain.validation.validation_service import ValidationService
 from infrastructure.database import ReceiptRepository, UserRepository
-from infrastructure.database.models import Receipt as OrmReceipt, ReceiptItem as OrmReceiptItem
+from infrastructure.database.models import (
+    ProcessingRun as OrmProcessingRun, Receipt as OrmReceipt, ReceiptItem as OrmReceiptItem,
+)
 from infrastructure.database.session import create_tables, get_read_session
 from pipeline.processor import PipelineResult, Processor
 from services.ocr_service import OCRObservability
@@ -124,12 +126,25 @@ class ScriptedLLM:
 
 
 class FlakyRepository:
-    """Wraps the real repository; the next N saves raise the given errors first."""
+    """Wraps the real repository; the next N saves (or run records) raise the given errors first."""
 
     def __init__(self, inner: ReceiptRepository):
         self.inner = inner
         self.failures: List[Exception] = []
+        self.run_record_failures: List[Exception] = []
         self.save_attempts = 0
+
+    def fail_next_run_records(self, *errors: Exception) -> "FlakyRepository":
+        self.run_record_failures.extend(errors)
+        return self
+
+    def record_run(self, **kwargs):
+        if self.run_record_failures:
+            raise self.run_record_failures.pop(0)
+        return self.inner.record_run(**kwargs)
+
+    def get_usage_totals(self):
+        return self.inner.get_usage_totals()
 
     def fail_next_saves(self, *errors: Exception) -> "FlakyRepository":
         self.failures.extend(errors)
@@ -180,6 +195,10 @@ class PipelineHarness:
     def saved_receipts(self) -> List[OrmReceipt]:
         with get_read_session(self.database_url) as session:
             return session.query(OrmReceipt).order_by(OrmReceipt.created_at).all()
+
+    def saved_runs(self) -> List[OrmProcessingRun]:
+        with get_read_session(self.database_url) as session:
+            return session.query(OrmProcessingRun).order_by(OrmProcessingRun.created_at).all()
 
     def saved_items(self) -> List[OrmReceiptItem]:
         with get_read_session(self.database_url) as session:

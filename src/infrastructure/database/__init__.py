@@ -5,6 +5,7 @@ from .models import (
     User,
     Receipt,
     ReceiptItem,
+    ProcessingRun,
     parse_receipt_date,
     extract_merchant_name,
 )
@@ -44,6 +45,7 @@ __all__ = [
     'User',
     'Receipt',
     'ReceiptItem',
+    'ProcessingRun',
     'parse_receipt_date',
     'extract_merchant_name',
     # Repository

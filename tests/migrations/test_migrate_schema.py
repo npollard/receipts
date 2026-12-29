@@ -131,7 +131,7 @@ def test_app_works_on_the_migrated_database(legacy_db, tmp_path):
     assert repository.find_by_image_hash(HASH_OK).id == "r-ok"
     assert repository.find_by_image_hash(HASH_FAILED) is None  # failed row is gone
     totals = repository.get_usage_totals()
-    assert totals["by_status"] == {"success": 1, "partial": 1}
+    assert totals["by_outcome"] == {"success": 1, "partial": 1}   # backfilled runs
     assert totals["input_tokens"] == 4000
 
     image = tmp_path / "new.jpg"
@@ -205,3 +205,136 @@ def test_dry_run_changes_nothing(legacy_db):
 def test_postgres_urls_are_refused():
     with pytest.raises(SystemExit, match="Only SQLite"):
         migrate_schema.migrate("postgresql://localhost/receipts", log=lambda *_: None)
+
+
+# -- processing_runs -------------------------------------------------------------------------
+
+RUN_COLUMNS = ("SELECT id, outcome, parse_input_tokens, parse_output_tokens, vision_input_tokens, "
+               "vision_output_tokens, estimated_cost, receipt_id FROM processing_runs ORDER BY id")
+
+
+def test_legacy_database_gets_one_backfilled_run_per_saved_receipt(legacy_db):
+    migrate_schema.migrate(str(legacy_db), log=lambda *_: None)
+
+    # The receipts' (recomputed) tokens and cost; the Vision split is unknown, so 0
+    assert rows(legacy_db, RUN_COLUMNS) == [
+        ("r-ok", "success", 1000, 200, 0, 0, 0.00027, "r-ok"),
+        ("r-partial", "partial", 3000, 600, 0, 0, 0.00081, "r-partial"),
+    ]
+    assert rows(legacy_db, "SELECT DISTINCT user_id FROM processing_runs") == [(USER,)]
+    assert rows(legacy_db, "SELECT image_hash FROM processing_runs ORDER BY id") == [(HASH_OK,), (HASH_PARTIAL,)]
+
+
+def test_backfilled_runs_count_in_usage_totals(legacy_db):
+    migrate_schema.migrate(str(legacy_db), log=lambda *_: None)
+    url = f"sqlite:///{legacy_db}"
+    user = UserRepository(url).get_or_create_user("pat@example.com")
+
+    totals = ReceiptRepository(user.id, url).get_usage_totals()
+
+    assert totals["runs"] == 2
+    assert totals["by_outcome"] == {"success": 1, "partial": 1}
+    assert (totals["parse_input_tokens"], totals["vision_input_tokens"]) == (4000, 0)
+
+
+def _app_database(tmp_path):
+    """A database the app created, with a saved receipt, its run and a failed run."""
+    url = f"sqlite:///{tmp_path / 'receipts.db'}"
+    create_tables(url)
+    user = UserRepository(url).get_or_create_user("pat@example.com")
+    repository = ReceiptRepository(user.id, url)
+    image = tmp_path / "a.jpg"
+    image.write_bytes(b"receipt a")
+    from domain.models.receipt import Receipt
+    dto, _ = repository.save_receipt(str(image), "TEA", Receipt(date="2026-05-01", total=2,
+                                                                 items=[{"description": "Tea", "price": 2}]),
+                                     input_tokens=125, output_tokens=25)
+    repository.record_run(image_hash="h-saved", outcome="success", parse_input_tokens=100, parse_output_tokens=20,
+                          vision_input_tokens=25, vision_output_tokens=5, estimated_cost=0.0001,
+                          receipt_id=dto.id)
+    repository.record_run(image_hash="h-failed", outcome="failure", parse_input_tokens=90, parse_output_tokens=10,
+                          estimated_cost=0.00002, error="No receipt data extracted")
+    return tmp_path / "receipts.db", url, user, dto
+
+
+def test_current_database_with_runs_is_left_alone(tmp_path):
+    path, url, _, _ = _app_database(tmp_path)
+    before = rows(path, RUN_COLUMNS)
+
+    assert migrate_schema.migrate(url, log=lambda *_: None) is None
+
+    assert rows(path, RUN_COLUMNS) == before
+    assert list(tmp_path.glob("receipts.backup-*")) == []
+
+
+def test_runs_are_kept_through_a_full_rebuild(tmp_path):
+    path, url, _, dto = _app_database(tmp_path)
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE INDEX idx_stale ON receipts (status)")  # an old index forces a rebuild
+    conn.commit()
+    conn.close()
+    before = rows(path, RUN_COLUMNS)
+
+    assert migrate_schema.migrate(url, log=lambda *_: None) is not None
+
+    conn = sqlite3.connect(path)
+    assert migrate_schema.is_current(conn)
+    conn.close()
+    assert rows(path, RUN_COLUMNS) == before                     # no extra backfilled run either
+    assert ("failure", None) in rows(path, "SELECT outcome, receipt_id FROM processing_runs")
+
+
+def test_runs_pointing_at_a_dropped_receipt_lose_the_link_not_the_cost(tmp_path):
+    path, url, _, dto = _app_database(tmp_path)
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.execute("UPDATE receipts SET status = 'failed'")           # legacy status: dropped on rebuild
+    conn.execute("CREATE INDEX idx_stale ON receipts (status)")
+    conn.commit()
+    conn.close()
+
+    migrate_schema.migrate(url, log=lambda *_: None)
+
+    assert rows(path, "SELECT COUNT(*) FROM receipts") == [(0,)]
+    assert rows(path, "SELECT outcome, receipt_id, parse_input_tokens FROM processing_runs ORDER BY outcome") == [
+        ("failure", None, 90), ("success", None, 100)]
+
+
+def test_receipts_without_runs_on_a_current_schema_are_backfilled(tmp_path):
+    """main.py's create_tables can add an empty processing_runs before the migration runs."""
+    url = f"sqlite:///{tmp_path / 'receipts.db'}"
+    create_tables(url)
+    user = UserRepository(url).get_or_create_user("pat@example.com")
+    image = tmp_path / "a.jpg"
+    image.write_bytes(b"receipt a")
+    from domain.models.receipt import Receipt
+    dto, _ = ReceiptRepository(user.id, url).save_receipt(
+        str(image), "TEA", Receipt(date="2026-05-01", total=2, items=[{"description": "Tea", "price": 2}]),
+        input_tokens=125, output_tokens=25, estimated_cost=0.00003)
+    path = tmp_path / "receipts.db"
+
+    backup = migrate_schema.migrate(url, log=lambda *_: None)
+
+    assert backup is not None and backup.exists()
+    assert rows(path, "SELECT outcome, parse_input_tokens, parse_output_tokens, vision_input_tokens, receipt_id "
+                      "FROM processing_runs") == [("success", 125, 25, 0, dto.id)]
+    # second run: nothing left to backfill
+    assert migrate_schema.migrate(url, log=lambda *_: None) is None
+    assert rows(path, "SELECT COUNT(*) FROM processing_runs") == [(1,)]
+
+
+def test_second_run_on_a_legacy_database_adds_no_runs(legacy_db):
+    migrate_schema.migrate(str(legacy_db), log=lambda *_: None)
+    snapshot = rows(legacy_db, RUN_COLUMNS)
+
+    assert migrate_schema.migrate(str(legacy_db), log=lambda *_: None) is None
+
+    assert rows(legacy_db, RUN_COLUMNS) == snapshot
+
+
+def test_dry_run_reports_runs_to_backfill(legacy_db):
+    messages = []
+
+    migrate_schema.migrate(str(legacy_db), dry_run=True, log=messages.append)
+
+    assert any("2 processing run(s) to backfill" in m for m in messages)

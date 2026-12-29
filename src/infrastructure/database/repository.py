@@ -20,7 +20,7 @@ from core.exceptions import (
 from domain.models.receipt import Receipt as ReceiptModel, ReceiptItem as ReceiptItemModel
 
 from .models import (
-    Receipt, ReceiptItem,
+    Receipt, ReceiptItem, ProcessingRun,
     parse_receipt_date, extract_merchant_name, get_uuid_column,
     UUID_COL_TYPE
 )
@@ -190,30 +190,73 @@ class ReceiptRepository:
             except SQLAlchemyError as e:
                 raise DatabaseConnectionError(f"Database error creating receipt item: {str(e)}")
 
+    def record_run(
+        self,
+        *,
+        image_hash: Optional[str],
+        outcome: str,
+        parse_input_tokens: int = 0,
+        parse_output_tokens: int = 0,
+        vision_input_tokens: int = 0,
+        vision_output_tokens: int = 0,
+        estimated_cost: Union[Decimal, float] = Decimal("0"),
+        error: Optional[str] = None,
+        receipt_id: Optional[str] = None,
+    ) -> str:
+        """Record one processed image and what it cost (processing_runs). Returns the run id."""
+        with get_session(self.database_url) as session:
+            run = ProcessingRun(
+                user_id=self._user_id_for_db,
+                image_hash=image_hash,
+                outcome=outcome,
+                parse_input_tokens=int(parse_input_tokens or 0),
+                parse_output_tokens=int(parse_output_tokens or 0),
+                vision_input_tokens=int(vision_input_tokens or 0),
+                vision_output_tokens=int(vision_output_tokens or 0),
+                estimated_cost=Decimal(str(round(float(estimated_cost or 0), 6))),
+                error=error,
+                receipt_id=handle_uuid_for_db(receipt_id) if receipt_id else None,
+            )
+            session.add(run)
+            session.flush()
+            return str(run.id)
+
     def get_usage_totals(self) -> Dict[str, Any]:
-        """This user's receipts by status, with summed token usage and estimated cost."""
+        """What this user's processing has cost: every recorded run, failures included.
+
+        `input_tokens` / `output_tokens` are parse + Vision; the parse_* and vision_* keys
+        split them.
+        """
         from sqlalchemy import func
 
         with get_read_session(self.database_url) as session:
             rows = session.query(
-                Receipt.status,
-                func.count(Receipt.id),
-                func.coalesce(func.sum(Receipt.input_tokens), 0),
-                func.coalesce(func.sum(Receipt.output_tokens), 0),
-                func.coalesce(func.sum(Receipt.estimated_cost), 0),
-            ).filter(Receipt.user_id == self._user_id_for_db).group_by(Receipt.status).all()
+                ProcessingRun.outcome,
+                func.count(ProcessingRun.id),
+                func.coalesce(func.sum(ProcessingRun.parse_input_tokens), 0),
+                func.coalesce(func.sum(ProcessingRun.parse_output_tokens), 0),
+                func.coalesce(func.sum(ProcessingRun.vision_input_tokens), 0),
+                func.coalesce(func.sum(ProcessingRun.vision_output_tokens), 0),
+                func.coalesce(func.sum(ProcessingRun.estimated_cost), 0),
+            ).filter(ProcessingRun.user_id == self._user_id_for_db).group_by(ProcessingRun.outcome).all()
 
         totals: Dict[str, Any] = {
-            "receipts": 0, "by_status": {},
+            "runs": 0, "by_outcome": {},
+            "parse_input_tokens": 0, "parse_output_tokens": 0,
+            "vision_input_tokens": 0, "vision_output_tokens": 0,
             "input_tokens": 0, "output_tokens": 0, "total_tokens": 0,
             "estimated_cost": Decimal("0"),
         }
-        for status, count, input_tokens, output_tokens, cost in rows:
-            totals["by_status"][status] = count
-            totals["receipts"] += count
-            totals["input_tokens"] += int(input_tokens)
-            totals["output_tokens"] += int(output_tokens)
+        for outcome, count, p_in, p_out, v_in, v_out, cost in rows:
+            totals["by_outcome"][outcome] = count
+            totals["runs"] += count
+            totals["parse_input_tokens"] += int(p_in)
+            totals["parse_output_tokens"] += int(p_out)
+            totals["vision_input_tokens"] += int(v_in)
+            totals["vision_output_tokens"] += int(v_out)
             totals["estimated_cost"] += _as_decimal(cost) or Decimal("0")
+        totals["input_tokens"] = totals["parse_input_tokens"] + totals["vision_input_tokens"]
+        totals["output_tokens"] = totals["parse_output_tokens"] + totals["vision_output_tokens"]
         totals["total_tokens"] = totals["input_tokens"] + totals["output_tokens"]
         return totals
 

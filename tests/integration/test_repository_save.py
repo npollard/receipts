@@ -126,24 +126,25 @@ def test_partial_with_odd_json_types_still_saves(repository, image_path):
     assert dto.total_amount is None
 
 
-def test_usage_totals_sum_this_users_receipts_only(repository, db_url, image_path, tmp_path):
-    repository.save_receipt(image_path, "MILK", _parsed_receipt(), input_tokens=100, output_tokens=20,
-                            estimated_cost=Decimal("0.000027"))
-    other_image = tmp_path / "other.png"
-    other_image.write_bytes(b"other")
-    repository.save_receipt(str(other_image), "X", None, status="partial",
-                            raw_data={"total": 1.0, "items": []}, input_tokens=50, output_tokens=5)
+def test_usage_totals_sum_this_users_runs_only(repository, db_url, image_path):
+    """Totals come from processing_runs (failures included), not from saved receipts."""
+    dto, _ = repository.save_receipt(image_path, "MILK", _parsed_receipt(), input_tokens=999, output_tokens=999)
+    repository.record_run(image_hash="h1", outcome="success", parse_input_tokens=100, parse_output_tokens=20,
+                          estimated_cost=Decimal("0.000027"), receipt_id=dto.id)
+    repository.record_run(image_hash="h2", outcome="failure", parse_input_tokens=50, parse_output_tokens=5,
+                          vision_input_tokens=1000, vision_output_tokens=10, estimated_cost=Decimal("0.0002"),
+                          error="No receipt data extracted")
     someone_else = ReceiptRepository(UserRepository(db_url).get_or_create_user("b@example.com").id, db_url)
-    third_image = tmp_path / "third.png"
-    third_image.write_bytes(b"third")
-    someone_else.save_receipt(str(third_image), "MILK", _parsed_receipt(), input_tokens=999)
+    someone_else.record_run(image_hash="h3", outcome="failure", parse_input_tokens=999, estimated_cost=Decimal("1"))
 
     totals = repository.get_usage_totals()
 
-    assert totals["receipts"] == 2
-    assert totals["by_status"] == {"success": 1, "partial": 1}
-    assert (totals["input_tokens"], totals["output_tokens"], totals["total_tokens"]) == (150, 25, 175)
-    assert totals["estimated_cost"] == Decimal("0.000027")
+    assert totals["runs"] == 2
+    assert totals["by_outcome"] == {"success": 1, "failure": 1}
+    assert (totals["parse_input_tokens"], totals["parse_output_tokens"]) == (150, 25)
+    assert (totals["vision_input_tokens"], totals["vision_output_tokens"]) == (1000, 10)
+    assert (totals["input_tokens"], totals["output_tokens"], totals["total_tokens"]) == (1150, 35, 1185)
+    assert totals["estimated_cost"] == Decimal("0.000227")
 
 
 def test_same_content_from_another_photo_is_a_duplicate(repository, image_path, tmp_path):

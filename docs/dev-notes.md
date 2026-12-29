@@ -10,14 +10,21 @@ app edits this file; CLI prompts end with "Don't edit docs/dev-notes.md".
 
 - On `master`: `overnight/audit-fixes` was fast-forward merged on 2026-12-28. From now on, use one
   short-lived branch per piece of work, merged with `--ff-only`
-- Tests: 277 passed, 0 failed. Fakes only for OCR and the LLM; no test can reach OpenAI (conftest
+- Tests: 295 passed, 0 failed. Fakes only for OCR and the LLM; no test can reach OpenAI (conftest
   sets a fake key and an unroutable base URL)
 - Uncommitted on `master` (CLI, 2026-12-28):
-  - Default OCR confidence threshold 0.3 (was 0.7)
-  - Vision re-OCR (`OCR_FALLBACK`) only when OCR quality is below 0.25. The processor passes the
-    OCR stage's quality to the parser (`ocr_quality`); before, the parser re-scored the text and
-    also called Vision on any medium/large total mismatch
-- Next prompt (written, not run yet): track all cost in a `processing_runs` table (see Findings)
+  - `processing_runs` table: one row per image that reached OCR (success / partial / failure /
+    duplicate-by-content), with parse and Vision tokens, cost, error, receipt id. Duplicates
+    caught by image hash before OCR aren't recorded (free). A failed write is logged, never fails
+    the image. "Saved usage (all runs)" now sums these rows, so failures and Vision count
+  - `migrate_schema.py` creates the table, keeps its rows through rebuilds, and backfills one run
+    per saved receipt without one (also on an otherwise current schema)
+  - No second Vision call when the OCR stage's text already came from Vision (`ocr_method`
+    passed to the parser)
+- `receipts.db` needs migrating for `processing_runs` (backfill of the 3 saved receipts). Earlier
+  failed parses were never stored, so they can't be recovered; counting starts with the next run
+- Committed on `master` (2026-12-28): default OCR confidence threshold 0.3; Vision re-OCR only
+  when OCR quality is below 0.25 (the processor passes the OCR stage's quality to the parser)
 - Committed and merged (2026-12-28):
   - OCR line breaks kept through normalization
   - Parser re-OCR (Vision) reported as `easyocr → vision`, and its text stored when it won
@@ -74,21 +81,21 @@ Phase 0: first real run
       tokens, no retries). One receipt stays partial at both thresholds with a small mismatch (it
       also flipped between success and partial across earlier runs: LLM variation). Item text is
       noisier at 0.3 (stray case/characters). One run each on 5 images, so Phase 1 must confirm
-- [ ] Run it again with the database: the 3 saved should come back as duplicates with 0 tokens;
-      failed images are processed again (failures aren't saved, so they never count as duplicates)
+- [ ] Migrate `receipts.db` (`--dry-run` first), then run with the database: the 3 saved come
+      back as duplicates with 0 tokens; the 2 never-saved images are processed (and now recorded
+      in `processing_runs`). "Saved usage" should show the 3 backfilled runs plus the new ones
 
 Findings (record stats only, never receipt contents):
 
-- [x] 0.3 is the default OCR confidence threshold (uncommitted). The 0.7 filter dropped 42% of
+- [x] 0.3 is the default OCR confidence threshold. The 0.7 filter dropped 42% of
       boxes, mostly item names (only 50% of price rows had words; 87% at 0.3), and was the real
       cause of the empty extractions, so the extra-retry idea is shelved
-- [x] `OCR_FALLBACK` calls Vision only on low OCR quality (uncommitted). Vision was 80% of the 0.7
+- [x] `OCR_FALLBACK` calls Vision only on low OCR quality. Vision was 80% of the 0.7
       run's cost and 63% of the 0.3 run's, and in the 0.3 run its one call didn't win. Cheaper
       Vision (downscale / `detail: low`) goes to Phase 2
-- [ ] Double Vision call: if the OCR stage already fell back to Vision and that text still scores
-      below 0.25, `OCR_FALLBACK` sends the same image to Vision again (another $0.0038). Skip the
-      re-OCR when the text already came from Vision. Small; fold into a later prompt
-- [ ] Track all cost, failures included. Decided 2026-12-28: the point of usage tracking is "how much
+- [x] Double Vision call fixed (uncommitted): no `OCR_FALLBACK` when the OCR text already came
+      from Vision
+- [x] Track all cost, failures included (uncommitted; `receipts.db` still to migrate). Decided 2026-12-28: the point of usage tracking is "how much
       does running the app cost", so every paid call counts. "Saved usage" sums only saved receipts
       today, so failed parses (and their Vision calls) are missing. Plan: a `processing_runs`
       table (one row per image that reaches OCR: outcome, parse tokens, Vision tokens, cost, error,

@@ -7,16 +7,22 @@
 Works from any earlier layout of users / receipts / line_items (it copies the columns
 both versions share). In one transaction, after backing the file up:
 
-- rebuilds users, receipts and line_items exactly as models.py defines them
+- rebuilds users, receipts, line_items and processing_runs exactly as models.py defines them
 - receipts.image_hash comes from image_hash, or the old receipt_hash column
 - keeps only success / partial receipts (failed / pending rows from older versions
   would only block reprocessing those images) and one row per (user, image): the newest
 - recomputes estimated_cost from the stored tokens (older versions overpriced 1000x)
 - drops line items whose receipt is gone, tables models.py doesn't define (e.g. an
   old receipt_items), and every old index and trigger
+- keeps processing_runs rows (a run whose receipt was dropped keeps its cost, loses the link)
+- backfills one processing run per saved receipt that has none, from the receipt's
+  stored tokens and cost, so receipts saved before runs were recorded still count in
+  usage totals (the Vision split is unknown: all tokens count as parse tokens)
 - checks foreign keys and integrity before committing; any problem rolls back
 
-A database that already matches models.py is left alone (no backup either).
+A database whose schema already matches models.py only gets the backfill, when some
+saved receipt has no run (main.py's create_tables can add an empty processing_runs
+table before this script runs). Otherwise it is left alone, with no backup either.
 Postgres is not handled: use a proper migration tool there.
 """
 
@@ -127,6 +133,57 @@ def _copy(conn, table: str, old_columns: List[str], new_columns: List[str],
     return {"old": old_count, "eligible": eligible, "copied": copied}
 
 
+def _runs_to_backfill(conn, tables) -> int:
+    """Saved receipts that have no processing run pointing at them."""
+    if "receipts" not in tables or "status" not in tables["receipts"]:
+        return 0
+    statuses = ", ".join(f"'{s}'" for s in SAVED_STATUSES)
+    sql = f'SELECT COUNT(*) FROM "receipts" r WHERE r."status" IN ({statuses})'
+    if "processing_runs" in tables:
+        sql += ' AND NOT EXISTS (SELECT 1 FROM "processing_runs" p WHERE p."receipt_id" = r."id")'
+    return conn.execute(sql).fetchone()[0]
+
+
+def _backfill_runs(conn) -> int:
+    """One run per saved receipt without one (run id = receipt id). Returns rows added."""
+    statuses = ", ".join(f"'{s}'" for s in SAVED_STATUSES)
+    return conn.execute(f"""
+        INSERT INTO "processing_runs" ("id", "user_id", "image_hash", "created_at", "outcome",
+            "parse_input_tokens", "parse_output_tokens", "vision_input_tokens", "vision_output_tokens",
+            "estimated_cost", "error", "receipt_id")
+        SELECT r."id", r."user_id", r."image_hash", r."created_at", r."status",
+               COALESCE(r."input_tokens", 0), COALESCE(r."output_tokens", 0), 0, 0,
+               COALESCE(r."estimated_cost", 0), r."processing_error", r."id"
+        FROM "receipts" r
+        WHERE r."status" IN ({statuses})
+          AND NOT EXISTS (SELECT 1 FROM "processing_runs" p WHERE p."receipt_id" = r."id")
+    """).rowcount
+
+
+def _backfill_only(conn, path: Path, dry_run: bool, log) -> Optional[Path]:
+    """Schema is current: add the missing runs, if any, after a backup."""
+    missing = _runs_to_backfill(conn, describe(conn)["tables"])
+    if not missing:
+        log(f"{path}: already matches the current schema, nothing to do")
+        return None
+    log(f"{path}: schema is current; {missing} processing run(s) to backfill")
+    if dry_run:
+        log("dry run: no changes made")
+        return None
+    backup_path = backup(path)
+    log(f"backup: {backup_path}")
+    conn.execute("BEGIN")
+    try:
+        added = _backfill_runs(conn)
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        log(f"backfill failed and was rolled back; {path} is unchanged (backup: {backup_path})")
+        raise
+    log(f"processing_runs: {added} run(s) backfilled from saved receipts")
+    return backup_path
+
+
 def migrate(target: str, dry_run: bool = False, log=print) -> Optional[Path]:
     """Migrate the SQLite file at `target` (path or sqlite:/// URL). Returns the backup path."""
     path = sqlite_path(target)
@@ -136,14 +193,14 @@ def migrate(target: str, dry_run: bool = False, log=print) -> Optional[Path]:
     conn = sqlite3.connect(str(path), isolation_level=None)
     try:
         if is_current(conn):
-            log(f"{path}: already matches the current schema, nothing to do")
-            return None
+            return _backfill_only(conn, path, dry_run, log)
 
         before = describe(conn)
         log(f"{path}: tables {', '.join(f'{t} ({len(c)} cols)' for t, c in before['tables'].items())}; "
             f"{len(before['indexes'])} indexes, {len(before['triggers'])} triggers")
         before_counts = _counts(conn, before["tables"])
         log(f"rows before: {before_counts}")
+        log(f"{_runs_to_backfill(conn, before['tables'])} processing run(s) to backfill")
         if dry_run:
             log("dry run: no changes made")
             return None
@@ -194,6 +251,14 @@ def migrate(target: str, dry_run: bool = False, log=print) -> Optional[Path]:
                 report["line_items"] = _copy(conn, "line_items", old_tables["line_items"], target_tables["line_items"],
                       where='WHERE "receipt_id" IN (SELECT "id" FROM "receipts")')
 
+            if "processing_runs" in old_tables:
+                report["processing_runs"] = _copy(
+                    conn, "processing_runs", old_tables["processing_runs"], target_tables["processing_runs"],
+                    overrides={"receipt_id": 'CASE WHEN "receipt_id" IN (SELECT "id" FROM "receipts") '
+                                             'THEN "receipt_id" END'},
+                    where='WHERE "user_id" IN (SELECT "id" FROM "users")')
+            backfilled = _backfill_runs(conn)
+
             for name in old_tables:
                 conn.execute(f'DROP TABLE "_old_{name}"')
             for statement in ddl["indexes"]:
@@ -219,6 +284,8 @@ def migrate(target: str, dry_run: bool = False, log=print) -> Optional[Path]:
 
         after_counts = _counts(conn, target_tables)
         log(f"rows after: {after_counts}")
+        if backfilled:
+            log(f"processing_runs: {backfilled} run(s) backfilled from saved receipts")
         for table, r in report.items():
             if r["old"] != r["eligible"]:
                 log(f"{table}: {r['old'] - r['eligible']} row(s) not carried over "

@@ -45,10 +45,12 @@ def test_main_saves_receipts_for_the_given_user(env, capsys):
 
     user = UserRepository(env["url"]).get_user_by_email("pat@example.com")
     totals = ReceiptRepository(user.id, env["url"]).get_usage_totals()
-    assert totals["by_status"] == {"success": 2}
+    assert totals["by_outcome"] == {"success": 2}
     assert totals["input_tokens"] == 200
     out = capsys.readouterr().out
-    assert "SAVED USAGE (all runs)" in out and "Receipts: 2 (success: 2)" in out
+    assert "SAVED USAGE (all runs)" in out and "Runs: 2 (success: 2)" in out
+    assert "Parse tokens: 200 input / 40 output" in out
+    assert "Vision tokens: 0 input / 0 output" in out
 
 
 def test_second_run_skips_duplicates_without_llm_calls(env, capsys):
@@ -74,7 +76,7 @@ def test_usage_summary_only_reads_saved_totals(env, capsys):
     assert run(env, "--usage-summary-only", "--user-email", "pat@example.com") == 0
 
     out = capsys.readouterr().out
-    assert "Receipts: 2" in out and "Total Tokens: 240" in out
+    assert "Runs: 2" in out and "Total tokens: 240" in out
     assert len(env["llm"].prompts) == 2  # nothing reprocessed
 
 

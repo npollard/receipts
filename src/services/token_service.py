@@ -49,18 +49,18 @@ class TokenUsageService:
         return total_usage
 
     def format_usage_summary(self, totals: Dict[str, Any], heading: str = "USAGE SUMMARY") -> str:
-        """Text summary of ReceiptRepository.get_usage_totals()."""
-        by_status = ", ".join(f"{k}: {v}" for k, v in sorted(totals.get("by_status", {}).items())) or "none"
+        """Text summary of ReceiptRepository.get_usage_totals() (processed images, failures included)."""
+        by_outcome = ", ".join(f"{k}: {v}" for k, v in sorted(totals.get("by_outcome", {}).items())) or "none"
         separator = "=" * 50
         lines = [
             separator,
             heading,
             separator,
-            f"Receipts: {totals.get('receipts', 0)} ({by_status})",
-            f"Input Tokens: {totals.get('input_tokens', 0):,}",
-            f"Output Tokens: {totals.get('output_tokens', 0):,}",
-            f"Total Tokens: {totals.get('total_tokens', 0):,}",
-            f"Estimated Cost: ${float(totals.get('estimated_cost', 0)):.4f}",
+            f"Runs: {totals.get('runs', 0)} ({by_outcome})",
+            f"Parse tokens: {totals.get('parse_input_tokens', 0):,} input / {totals.get('parse_output_tokens', 0):,} output",
+            f"Vision tokens: {totals.get('vision_input_tokens', 0):,} input / {totals.get('vision_output_tokens', 0):,} output",
+            f"Total tokens: {totals.get('total_tokens', 0):,}",
+            f"Estimated cost: ${float(totals.get('estimated_cost', 0)):.4f}",
             separator,
         ]
         return "\n".join(lines)

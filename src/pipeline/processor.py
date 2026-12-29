@@ -4,6 +4,7 @@
 the batch service and by tests (with fakes only at the edges: OCR, LLM, DB).
 """
 
+import logging
 import os
 import time
 from dataclasses import dataclass, field
@@ -15,6 +16,11 @@ from core.exceptions import DatabaseConnectionError, ImageProcessingError
 from core.hashing import calculate_image_hash
 from domain.models.receipt import Receipt
 from tracking.usage import TokenUsage
+
+logger = logging.getLogger(__name__)
+
+# PipelineStatus -> processing_runs.outcome
+RUN_OUTCOMES = {"SUCCESS": "success", "PARTIAL": "partial", "FAILURE": "failure", "DUPLICATED": "duplicate"}
 
 DEFAULT_MAX_OCR_ATTEMPTS = 3
 DEFAULT_MAX_PERSIST_ATTEMPTS = 3
@@ -43,6 +49,7 @@ class TraceEntry:
 class PipelineResult:
     image_path: str
     status: PipelineStatus = PipelineStatus.FAILURE
+    image_hash: Optional[str] = None
     receipt_id: Optional[str] = None
     receipt: Optional[Receipt] = None             # set when the parse validated
     raw_data: Optional[Dict[str, Any]] = None     # best parsed JSON, valid or not
@@ -111,8 +118,33 @@ class Processor:
         except Exception as e:  # last-resort guard: one bad image must not stop a batch
             result.status = PipelineStatus.FAILURE
             result.error = f"Unexpected pipeline error: {e}"
+        self._record_run(result)
         result.duration_ms = (time.time() - start) * 1000
         return result
+
+    def _record_run(self, result: PipelineResult) -> None:
+        """Record what this image cost (processing_runs), whatever the outcome.
+
+        Only images that reached OCR: a duplicate caught before OCR cost nothing. A failed
+        write is logged and never changes the image's result.
+        """
+        if self.repository is None or not any(entry.stage == "OCR" for entry in result.trace):
+            return
+        usage = result.token_usage
+        try:
+            self.repository.record_run(
+                image_hash=result.image_hash,
+                outcome=RUN_OUTCOMES.get(result.status.name, "failure"),
+                parse_input_tokens=usage.input_tokens - result.vision_input_tokens,
+                parse_output_tokens=usage.output_tokens - result.vision_output_tokens,
+                vision_input_tokens=result.vision_input_tokens,
+                vision_output_tokens=result.vision_output_tokens,
+                estimated_cost=Decimal(str(round(usage.get_estimated_cost(), 6))),
+                error=result.error,
+                receipt_id=result.receipt_id if result.persisted else None,
+            )
+        except Exception as e:
+            logger.warning(f"Could not record processing run for {result.image_path}: {e}")
 
     # -- stages ----------------------------------------------------------------
 
@@ -123,6 +155,7 @@ class Processor:
             return
 
         image_hash = calculate_image_hash(path)
+        result.image_hash = image_hash
 
         if self.repository is not None:
             existing = self.repository.find_by_image_hash(image_hash)
@@ -137,7 +170,7 @@ class Processor:
             return
 
         parsing = self.parser.parse_with_validation_driven_retry(
-            result.ocr_text, path, ocr_quality=result.ocr_quality)
+            result.ocr_text, path, ocr_quality=result.ocr_quality, ocr_method=result.ocr_method)
         result.raw_data = parsing.raw_data
         result.retries = list(parsing.retries or [])
         parse_usage = parsing.token_usage or TokenUsage()

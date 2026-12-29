@@ -112,7 +112,8 @@ Expected JSON format:
         )
 
     def parse_with_validation_driven_retry(self, ocr_text: str, image_path: str = None,
-                                           ocr_quality: Optional[float] = None) -> ParsingResult:
+                                           ocr_quality: Optional[float] = None,
+                                           ocr_method: Optional[str] = None) -> ParsingResult:
         """Parse, then retry according to the validation error. Never raises.
 
         Returns the first valid result. Otherwise returns the best invalid attempt by
@@ -123,7 +124,8 @@ Expected JSON format:
 
         `ocr_quality` is the score the OCR stage measured for `ocr_text`; when it isn't
         given, the text is scored here. Vision re-OCR (OCR_FALLBACK) runs only when it is
-        below LOW_OCR_QUALITY.
+        below LOW_OCR_QUALITY, and never when `ocr_method` says the text already came from
+        Vision (sending the same image to Vision again would only pay twice).
         """
         self.current_retries = []
         strategies = self._retry_strategies()
@@ -172,7 +174,7 @@ Expected JSON format:
                 if record(result):
                     return finish(result)
 
-            if retries_left and image_path and self.ocr_service:
+            if retries_left and image_path and self.ocr_service and ocr_method != "vision":
                 # Re-OCR with Vision only when the OCR text is poor. A Vision call costs
                 # about 10x a parse, so with good text (whatever the error, including an
                 # empty extraction) the text-only retries above are all we try.

@@ -134,6 +134,33 @@ class ReceiptItem(Base):
     )
 
 
+class ProcessingRun(Base):
+    """One image that reached OCR, whatever the outcome, and what its API calls cost.
+
+    Usage totals sum these rows, so failed parses (paid for, but not saved as receipts) and
+    Vision OCR calls are counted. Images skipped as duplicates before OCR cost nothing and
+    have no row.
+    """
+    __tablename__ = 'processing_runs'
+
+    id = Column(UUID_COL_TYPE, primary_key=True, default=UUID_DEFAULT)
+    user_id = Column(UUID_COL_TYPE, ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    image_hash = Column(String(64))
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    outcome = Column(String(20), nullable=False)  # success / partial / failure / duplicate
+    parse_input_tokens = Column(Integer, nullable=False, default=0)
+    parse_output_tokens = Column(Integer, nullable=False, default=0)
+    vision_input_tokens = Column(Integer, nullable=False, default=0)
+    vision_output_tokens = Column(Integer, nullable=False, default=0)
+    estimated_cost = Column(Numeric(10, 6), nullable=False, default=0)  # USD, parse + Vision
+    error = Column(Text)
+    receipt_id = Column(UUID_COL_TYPE, ForeignKey('receipts.id', ondelete='SET NULL'))  # when one was saved
+
+    __table_args__ = (
+        Index('idx_processing_runs_user_outcome', 'user_id', 'outcome'),
+    )
+
+
 def parse_receipt_date(date_value: Any) -> Optional[date]:
     """Parse receipt date from various formats"""
     if date_value is None:
