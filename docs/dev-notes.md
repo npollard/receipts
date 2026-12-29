@@ -114,6 +114,20 @@ Findings (record stats only, never receipt contents):
       though nothing failed), and duplicate receipts print empty OCR / total / item sections plus
       the pipeline banner. Small; fold into a later prompt
 
+Docs audit (2026-12-28, before Phase 1)
+
+- [x] Fixed what was false in README, `docs/` and `.env.example` (CLI, 2026-12-28, uncommitted):
+      example output, retry/Vision rules, pipeline and layer diagrams, OCR scoring, GPU
+      performance, `.env` setup, CLI flags, storage/migration, test layout. Accuracy only; the
+      full README rewrite stays in Phase 4. `pytest -q` still to run (the CLI couldn't)
+- [ ] `TORCH_THREADS` has no effect in normal runs: it's applied only if torch is already
+      imported when `main.py` sets thread limits, and it isn't yet; torch follows
+      `OMP_NUM_THREADS` (default `OCR_THREADS`). Documented, not fixed. Phase 3's settings
+      cleanup can drop or fix it
+- [ ] Two Vision thresholds can drift apart: the OCR stage reads `OCR_QUALITY_THRESHOLD`, the
+      parser's re-OCR gate uses the constant `LOW_OCR_QUALITY = 0.25`. Make the parser use the
+      configured value. Small; fold into a later prompt
+
 Phase 1: evaluation
 
 - [ ] Pick a public receipt dataset (CORD or SROIE) and add a small labeled subset, about 20–50
@@ -158,8 +172,9 @@ Phase 4: documentation
   `--dry-run` available, SQLite only). Until Alembic, update `models.py` and the script together
 - Receipt content hash uses `.casefold()`; changing hash normalization changes stored hashes
 - A failed/pending row from old code never blocks reprocessing; only success/partial count as saved
-- `tests/test_main_dotenv.py` runs `main.py` in a subprocess with a 300 s timeout: the first place
-  to look if the suite gets slow (importing `main` may load torch)
+- Slowest tests: the MPS-fallback subprocess checks in `tests/services/ocr/test_gpu_default.py`
+  (they import torch and EasyOCR). `tests/test_main_dotenv.py` also uses a subprocess (300 s
+  timeout) but runs in well under a second
 - No Postgres driver installed: a Postgres `DATABASE_URL` needs `pip install psycopg2-binary`
 - `pyproject.toml` `py-modules` is just `api_response`; re-run `pip install -e .` only if you build
   a wheel

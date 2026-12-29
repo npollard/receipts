@@ -5,16 +5,16 @@
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │  Application Entrypoint (main.py)                            │
-│  ├── Enforces thread limits BEFORE any imports               │
+│  ├── Enforces thread limits BEFORE heavy imports             │
 │  ├── OMP_NUM_THREADS, MKL_NUM_THREADS, OPENBLAS_NUM_THREADS │
-│  └── torch.set_num_threads()                                 │
+│  └── (importing OCRService caps torch to OMP_NUM_THREADS)    │
 └─────────────────────────────────────────────────────────────┘
                             │
                             ▼
 ┌─────────────────────────────────────────────────────────────┐
 │  BatchProcessingService (SINGLE parallelism layer)           │
 │  ├── ProcessPoolExecutor(max_workers=MAX_WORKERS)            │
-│  ├── Each worker: fresh OCR + Parser instances              │
+│  ├── Each worker: one Processor (OCR + Parser), built once  │
 │  └── No shared stateful objects across processes            │
 └─────────────────────────────────────────────────────────────┘
                             │
@@ -26,6 +26,8 @@
 │  └── Sequential processing within worker                    │
 └─────────────────────────────────────────────────────────────┘
 ```
+
+With one worker (or one image) everything runs in the main process, one image at a time.
 
 ## Execution Modes
 
@@ -42,8 +44,12 @@
 export EXECUTION_MODE=local
 
 # Override defaults (optional)
-export MAX_WORKERS=2        # Number of parallel workers
-export OCR_THREADS=1        # Must be 1 when MAX_WORKERS > 1
+export MAX_WORKERS=2        # Number of parallel workers (default: by mode)
+export OCR_THREADS=1        # Must be 1 when MAX_WORKERS > 1 (default: 1)
+export TORCH_THREADS=1      # Default: OCR_THREADS. Only applied if torch is already
+                            # imported when limits are enforced; otherwise torch
+                            # follows OMP_NUM_THREADS (default: OCR_THREADS)
+export OCR_USE_GPU=false    # Default: on when torch can use MPS or CUDA
 ```
 
 ## Runtime Guard
@@ -54,6 +60,7 @@ The application enforces **no nested parallelism**:
 
 ## Performance Characteristics
 
-- **Default mode (dev)**: ~100% CPU (single core), deterministic, safe for laptops
-- **Local mode**: ~150-200% CPU (2 workers), good throughput without saturation
-- **Cloud mode**: Scales based on available cores, ~400% CPU with 4 workers
+- **GPU (default when available)**: EasyOCR runs on Apple MPS or CUDA; about 3–5 s per image on MPS
+- **CPU**: torch threads are capped at `OCR_THREADS` (1 by default), so each worker uses about one
+  core; uncapped, EasyOCR on CPU uses every core
+- **Local / cloud modes**: 2 or 4 worker processes, each with its own OCR model in memory
