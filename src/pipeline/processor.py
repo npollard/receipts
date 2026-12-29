@@ -49,7 +49,9 @@ class PipelineResult:
     ocr_text: str = ""
     error: Optional[str] = None
     retries: List[str] = field(default_factory=list)  # parser retry strategies used
-    token_usage: TokenUsage = field(default_factory=TokenUsage)
+    token_usage: TokenUsage = field(default_factory=TokenUsage)  # parse calls + Vision OCR calls
+    vision_input_tokens: int = 0    # the Vision share of token_usage
+    vision_output_tokens: int = 0
     ocr_method: str = "none"
     ocr_quality: float = 0.0
     ocr_attempted_methods: List[str] = field(default_factory=list)
@@ -137,8 +139,19 @@ class Processor:
         parsing = self.parser.parse_with_validation_driven_retry(result.ocr_text, path)
         result.raw_data = parsing.raw_data
         result.retries = list(parsing.retries or [])
-        result.token_usage = parsing.token_usage or TokenUsage()
-        self._trace(result, "PARSE", parsing.valid, retries=result.retries, error=parsing.error)
+        parse_usage = parsing.token_usage or TokenUsage()
+        result.token_usage.add_usage(parse_usage.input_tokens, parse_usage.output_tokens)
+        if parsing.vision_usage is not None:
+            self._add_vision_tokens(result, parsing.vision_usage.input_tokens,
+                                    parsing.vision_usage.output_tokens)
+        # The parser may have re-OCR'd the image (OCR_FALLBACK). Report it, and when the
+        # result came from that text, store and report the text it was parsed from.
+        result.ocr_attempted_methods.extend(parsing.reocr_methods or [])
+        if parsing.ocr_text:
+            result.ocr_text = parsing.ocr_text
+            result.ocr_method = parsing.ocr_method or result.ocr_method
+        self._trace(result, "PARSE", parsing.valid, retries=result.retries, error=parsing.error,
+                    reocr_methods=list(parsing.reocr_methods or []))
 
         outcome = self.validator.validate_receipt(parsing)
         self._trace(result, "VALIDATE", outcome.is_valid, preserve_partial=outcome.preserve_partial,
@@ -173,6 +186,8 @@ class Processor:
                 continue
 
             if obs is not None:
+                self._add_vision_tokens(result, getattr(obs, "vision_input_tokens", 0),
+                                        getattr(obs, "vision_output_tokens", 0))
                 result.ocr_method = obs.method
                 result.ocr_quality = obs.quality_score
                 result.ocr_attempted_methods = list(obs.attempted_methods or [])
@@ -229,6 +244,15 @@ class Processor:
     def _persist_failed(self, result: PipelineResult, error: Exception, attempts: int) -> None:
         result.status = PipelineStatus.FAILURE
         result.error = f"Saving failed after {attempts} attempt(s): {error}"
+
+    @staticmethod
+    def _add_vision_tokens(result: PipelineResult, input_tokens: int, output_tokens: int) -> None:
+        """Vision calls are paid: count them in the image's usage, and separately."""
+        input_tokens, output_tokens = input_tokens or 0, output_tokens or 0
+        if input_tokens or output_tokens:
+            result.vision_input_tokens += input_tokens
+            result.vision_output_tokens += output_tokens
+            result.token_usage.add_usage(input_tokens, output_tokens)
 
     @staticmethod
     def _trace(result: PipelineResult, stage: str, success: bool, attempt: int = 1, **data) -> None:

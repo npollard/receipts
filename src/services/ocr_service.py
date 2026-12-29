@@ -22,6 +22,9 @@ if "MKL_NUM_THREADS" not in os.environ:
     os.environ["MKL_NUM_THREADS"] = "1"
 if "OPENBLAS_NUM_THREADS" not in os.environ:
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
+# Let ops that MPS doesn't implement run on the CPU instead of raising. Torch reads this
+# when it loads, so it must be set before the import below.
+os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 
 # Detect MPS device and suppress torch warnings before importing EasyOCR
 try:
@@ -51,6 +54,7 @@ from core.exceptions import (
 from config.ocr_config import OCRConfig, ENV_OCR_CONFIG
 from contracts.interfaces import ImageProcessingInterface
 from domain.validation import score_ocr_quality, should_fallback, get_fallback_reasoning
+from tracking import extract_token_usage
 
 logger = get_ocr_logger(__name__)
 
@@ -65,6 +69,9 @@ class OCRObservability:
     text_length: int
     confidence_threshold: float
     attempted_methods: List[str] = None  # List of methods attempted (e.g., ["easyocr", "vision"])
+    # Tokens the Vision API calls of this extraction used (0 when Vision didn't run)
+    vision_input_tokens: int = 0
+    vision_output_tokens: int = 0
 
     def __post_init__(self):
         if self.attempted_methods is None:
@@ -82,6 +89,8 @@ class OCRObservability:
             'text_length': self.text_length,
             'confidence_threshold': self.confidence_threshold,
             'attempted_methods': self.attempted_methods,
+            'vision_input_tokens': self.vision_input_tokens,
+            'vision_output_tokens': self.vision_output_tokens,
         }
 
 
@@ -164,6 +173,9 @@ class OCRService(ImageProcessingInterface):
             api_key=os.environ.get("OPENAI_API_KEY")
         )
 
+        # Vision tokens used during the current extract_text_with_observability call
+        self._vision_tokens = [0, 0]
+
         self._preprocess_chain = RunnableLambda(self._preprocess_image)
         self._ocr_chain = RunnableLambda(self._extract_easyocr_text)
 
@@ -198,7 +210,14 @@ class OCRService(ImageProcessingInterface):
             Tuple of (extracted_text, observability_data)
         """
         start_time = time.time()
+        self._vision_tokens = [0, 0]
+        text, obs = self._extract_with_observability(image_path, use_vision_fallback, start_time)
+        obs.vision_input_tokens, obs.vision_output_tokens = self._vision_tokens
+        self._last_observability = obs
+        return text, obs
 
+    def _extract_with_observability(self, image_path: str, use_vision_fallback: bool,
+                                    start_time: float) -> Tuple[str, OCRObservability]:
         if use_vision_fallback:
             logger.debug("Using Vision OCR fallback")
             text = self._extract_vision_text(image_path)
@@ -465,6 +484,9 @@ class OCRService(ImageProcessingInterface):
             )
 
             response = self.vision_llm.invoke([message])
+            input_tokens, output_tokens, _ = extract_token_usage(response)
+            self._vision_tokens[0] += input_tokens or 0
+            self._vision_tokens[1] += output_tokens or 0
             extracted_text = response.content.strip()
 
             return extracted_text
@@ -785,15 +807,12 @@ class OCRService(ImageProcessingInterface):
 
     def _fix_character_errors(self, text: str) -> str:
         """Fix common OCR character errors using context-aware heuristics"""
-        # Process text word by word for context-aware corrections
-        words = text.split()
-        corrected_words = []
-
-        for word in words:
-            corrected_word = self._fix_word_character_errors(word)
-            corrected_words.append(corrected_word)
-
-        return ' '.join(corrected_words)
+        # Process text word by word for context-aware corrections, line by line so the
+        # reconstructed receipt rows survive (joining all words with ' ' collapsed them).
+        return '\n'.join(
+            ' '.join(self._fix_word_character_errors(word) for word in line.split())
+            for line in text.split('\n')
+        )
 
     def _fix_word_character_errors(self, word: str) -> str:
         """Fix character errors within a word using context heuristics"""

@@ -2,6 +2,8 @@
 
 from decimal import Decimal
 
+import pytest
+
 from domain.models.receipt import Receipt
 from domain.parsing.parsing_result import ParsingResult
 from domain.validation.validation_service import ValidationService
@@ -55,3 +57,28 @@ def test_empty_json_reply_is_not_kept():
     result = ParsingResult(valid=False, error="no data", raw_data={"date": None, "total": None, "items": []})
 
     assert ValidationService().validate_receipt(result).preserve_partial is False
+
+
+@pytest.mark.parametrize("total", [0, 0.0, "0", "0.00", Decimal("0"), None])
+def test_no_items_and_zero_or_missing_total_is_rejected(total):
+    """The model's "nothing found" answer with total 0 is not a partial receipt."""
+    result = ParsingResult(valid=False, error="No receipt data extracted (needs at least one item and a total)",
+                           raw_data={"date": None, "total": total, "items": []})
+
+    outcome = ValidationService().validate_receipt(result)
+
+    assert outcome.is_valid is False
+    assert outcome.preserve_partial is False
+
+
+def test_no_items_but_nonzero_total_is_still_kept_as_partial():
+    result = ParsingResult(valid=False, error="no items", raw_data={"date": None, "total": 12.5, "items": []})
+
+    assert ValidationService().validate_receipt(result).preserve_partial is True
+
+
+def test_items_with_zero_total_are_still_kept_as_partial():
+    result = ParsingResult(valid=False, error="total mismatch",
+                           raw_data={"total": 0, "items": [{"description": "Milk", "price": 3.49}]})
+
+    assert ValidationService().validate_receipt(result).preserve_partial is True

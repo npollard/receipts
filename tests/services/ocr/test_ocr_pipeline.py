@@ -98,7 +98,7 @@ class TestOCRConfiguration:
         service = OCRService()
 
         assert service.quality_threshold == 0.25  # Default from config
-        assert service.use_gpu is False
+        # GPU default depends on the machine; see test_gpu_default.py
 
     def test_custom_configuration_applied(self):
         """Given: Custom config. When: Service created. Then: Custom values used."""

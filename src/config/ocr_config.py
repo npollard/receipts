@@ -10,12 +10,27 @@ from typing import Dict, Any, Optional
 from dataclasses import dataclass
 
 
+def gpu_available() -> bool:
+    """True when torch can run on Apple's MPS or on CUDA (EasyOCR's gpu=True picks either)."""
+    try:
+        import torch
+    except ImportError:
+        return False
+    try:
+        if torch.cuda.is_available():
+            return True
+        mps = getattr(getattr(torch, "backends", None), "mps", None)
+        return bool(mps is not None and mps.is_available())
+    except Exception:
+        return False
+
+
 @dataclass
 class OCRConfig:
     """Configuration settings for OCR services"""
     
     # OCR Engine Settings
-    use_gpu: bool = False
+    use_gpu: Optional[bool] = None  # None: on when MPS or CUDA is available (gpu_available())
     languages: list = None
     confidence_threshold: float = 0.7
     
@@ -35,6 +50,8 @@ class OCRConfig:
         """Initialize default values after dataclass creation"""
         if self.languages is None:
             self.languages = ['en']
+        if self.use_gpu is None:
+            self.use_gpu = gpu_available()
         
         # Ensure thresholds are within valid ranges
         self.confidence_threshold = max(0.0, min(1.0, self.confidence_threshold))
@@ -47,7 +64,7 @@ class OCRConfig:
         Create OCRConfig from environment variables
         
         Environment Variables:
-        - OCR_USE_GPU: Enable GPU acceleration (true/false)
+        - OCR_USE_GPU: GPU acceleration (true/false); unset: on when MPS or CUDA is available
         - OCR_LANGUAGES: Comma-separated language codes (e.g., "en,ch")
         - OCR_CONFIDENCE_THRESHOLD: Minimum confidence score (0.0-1.0)
         - OCR_QUALITY_THRESHOLD: Quality threshold for fallback (0.0-1.0)
@@ -58,7 +75,7 @@ class OCRConfig:
         - OCR_OPENAI_TEMPERATURE: OpenAI temperature (0.0-2.0)
         """
         return cls(
-            use_gpu=cls._get_bool_env('OCR_USE_GPU', False),
+            use_gpu=cls._get_bool_env('OCR_USE_GPU', None),
             languages=cls._get_list_env('OCR_LANGUAGES', ['en']),
             confidence_threshold=cls._get_float_env('OCR_CONFIDENCE_THRESHOLD', 0.7),
             quality_threshold=cls._get_float_env('OCR_QUALITY_THRESHOLD', 0.25),
@@ -81,7 +98,7 @@ class OCRConfig:
             OCRConfig instance
         """
         return cls(
-            use_gpu=config_dict.get('use_gpu', False),
+            use_gpu=config_dict.get('use_gpu'),
             languages=config_dict.get('languages', ['en']),
             confidence_threshold=config_dict.get('confidence_threshold', 0.7),
             quality_threshold=config_dict.get('quality_threshold', 0.25),
@@ -144,7 +161,7 @@ class OCRConfig:
         }
     
     @staticmethod
-    def _get_bool_env(key: str, default: bool) -> bool:
+    def _get_bool_env(key: str, default: Optional[bool]) -> Optional[bool]:
         """Get boolean value from environment variable"""
         value = os.environ.get(key, '').lower()
         return value in ('true', '1', 'yes', 'on') if value else default

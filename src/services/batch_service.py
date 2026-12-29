@@ -233,6 +233,8 @@ class BatchProcessingService(BatchProcessingInterface):
                 'input_tokens': result.token_usage.input_tokens,
                 'output_tokens': result.token_usage.output_tokens,
                 'total_tokens': result.token_usage.get_total_tokens(),
+                'vision_input_tokens': result.vision_input_tokens,
+                'vision_output_tokens': result.vision_output_tokens,
             },
             'processing_time_ms': round(result.duration_ms, 1),
             'ocr_method': result.ocr_method,
@@ -302,6 +304,10 @@ class BatchProcessingService(BatchProcessingInterface):
         print()
         print("Tokens (this run):")
         print(f"  Total: {observability.total_tokens.get_total_tokens():,}")
+        vision_in = sum(r.vision_input_tokens for r in observability.results)
+        vision_out = sum(r.vision_output_tokens for r in observability.results)
+        if vision_in or vision_out:
+            print(f"  Vision OCR (included above): {vision_in:,} input / {vision_out:,} output")
         print(f"  Estimated cost: ${observability.total_tokens.get_estimated_cost():.4f}")
         print()
         print("=" * 50)

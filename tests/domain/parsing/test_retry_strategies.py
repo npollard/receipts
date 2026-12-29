@@ -1,6 +1,7 @@
 from unittest.mock import Mock, patch
 
 from api_response import APIResponse
+from contracts.interfaces import ImageProcessingInterface
 from domain.parsing.retry_strategies import ParserRetryStrategies
 from tracking import TokenUsage
 
@@ -102,7 +103,7 @@ def test_ocr_fallback_invokes_vision_ocr_then_model():
     response = Mock(usage_metadata={"input_tokens": 4, "output_tokens": 2})
     llm = Mock()
     llm.invoke.return_value = response
-    ocr = Mock()
+    ocr = Mock(spec=ImageProcessingInterface)  # interface only: no Vision token report
     ocr.extract_text.return_value = "VISION TOTAL 9.00"
     strategies, retries, _ = _strategies(llm=llm, ocr_service=ocr)
 

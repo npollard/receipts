@@ -132,23 +132,41 @@ class ParserRetryStrategies:
             return result
 
         self.current_retries.append("OCR_FALLBACK")
+        # use_vision_fallback=True sends the image straight to Vision (no EasyOCR pass).
+        result.ocr_method = "vision"
 
         try:
-            fallback_text = self.ocr_service.extract_text(image_path, use_vision_fallback=True)
+            fallback_text, vision_usage = self._vision_reocr(image_path)
+            result.vision_usage = vision_usage
             if not fallback_text or fallback_text.strip() == "":
                 result.error = "OCR fallback returned empty text"
                 return result
 
             vision_prompt = get_vision_reparse_prompt(fallback_text)
-            return self._invoke_and_validate(
+            parsed = self._invoke_and_validate(
                 vision_prompt,
                 "OCR fallback",
                 "OCR fallback parsing failed",
                 "OCR fallback validation failed",
             )
+            parsed.ocr_text = fallback_text
+            parsed.ocr_method = "vision"
+            parsed.vision_usage = vision_usage
+            return parsed
         except Exception as e:
             result.error = f"OCR fallback failed: {str(e)}"
             return result
+
+    def _vision_reocr(self, image_path: str):
+        """Vision OCR of the image: (text, TokenUsage of the Vision call)."""
+        usage = TokenUsage()
+        extract = getattr(self.ocr_service, "extract_text_with_observability", None)
+        if extract is None:
+            return self.ocr_service.extract_text(image_path, use_vision_fallback=True), usage
+        text, obs = extract(image_path, use_vision_fallback=True)
+        usage.add_usage(getattr(obs, "vision_input_tokens", 0) or 0,
+                        getattr(obs, "vision_output_tokens", 0) or 0)
+        return text, usage
 
     def _invoke_and_validate(
         self,

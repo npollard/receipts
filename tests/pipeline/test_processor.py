@@ -204,6 +204,143 @@ def test_low_quality_ocr_retries_with_vision_text(harness):
     assert harness.ocr.vision_calls == [image]
 
 
+def test_parser_reocr_is_reported_and_its_text_stored(harness):
+    """OCR_FALLBACK calls Vision from inside the parser; the result must say so."""
+    image = harness.image()
+    harness.ocr.then_text("M1LK 3.4? T0TAL", method="easyocr", quality=0.1)
+    harness.ocr.vision_text = OCR_TEXT
+    harness.llm.then_text("{}").then_json(receipt_json(5.99, 3.49, 2.50))
+
+    result = harness.run(image)
+
+    assert result.ocr_attempted_methods == ["easyocr", "vision"]
+    assert result.ocr_method == "vision"
+    assert result.ocr_text == OCR_TEXT
+    [row] = harness.saved_receipts()
+    assert row.raw_ocr_text == OCR_TEXT
+
+
+def test_failed_parser_reocr_is_still_reported(harness):
+    """Vision was called (and paid for) even when its text doesn't parse."""
+    image = harness.image()
+    harness.ocr.then_text("M1LK 3.4? T0TAL", method="easyocr", quality=0.1)
+    harness.ocr.vision_text = ""
+    harness.llm.then_text("{}")
+
+    result = harness.run(image)
+
+    assert result.status == PipelineStatus.FAILURE
+    assert harness.ocr.vision_calls == [image]
+    assert result.ocr_attempted_methods == ["easyocr", "vision"]
+    assert result.ocr_method == "easyocr"  # the only text we have is still EasyOCR's
+    assert result.ocr_text == "M1LK 3.4? T0TAL"
+
+
+def test_no_reocr_leaves_ocr_report_alone(harness):
+    image = harness.image()
+    harness.ocr.then_text(OCR_TEXT, method="easyocr", quality=0.9)
+    harness.llm.then_json(receipt_json(5.99, 3.49, 2.50))
+
+    result = harness.run(image)
+
+    assert result.ocr_attempted_methods == ["easyocr"]
+    assert result.ocr_method == "easyocr"
+
+
+def test_worse_later_attempt_does_not_replace_a_better_one(harness):
+    """Small mismatch first; self-correction and Vision re-OCR both come back worse."""
+    image = harness.image()
+    harness.ocr.then_text("M1LK 3.49 BREAD 2.50 T0TAL 6.49", method="easyocr", quality=0.1)
+    harness.ocr.vision_text = OCR_TEXT
+    harness.llm.then_json(receipt_json(6.49, 3.49, 2.50))   # off by 0.50
+    harness.llm.then_json(receipt_json(30.00, 3.49))        # self-correction: off by 26.51
+    harness.llm.then_json(receipt_json(50.00, 1.00))        # after OCR_FALLBACK: off by 49
+
+    result = harness.run(image)
+
+    assert result.retries == ["LLM_SELF_CORRECTION", "OCR_FALLBACK"]
+    assert result.status == PipelineStatus.PARTIAL
+    assert result.raw_data["total"] == 6.49
+    assert "does not match sum of items" in result.error
+    # The kept attempt came from EasyOCR text, so that's what is reported and stored
+    assert result.ocr_attempted_methods == ["easyocr", "vision"]
+    assert result.ocr_method == "easyocr"
+    assert result.ocr_text == "M1LK 3.49 BREAD 2.50 T0TAL 6.49"
+    [row] = harness.saved_receipts()
+    assert float(row.total_amount) == 6.49
+    assert row.raw_ocr_text == "M1LK 3.49 BREAD 2.50 T0TAL 6.49"
+
+
+def test_better_vision_attempt_is_kept_with_its_ocr_text(harness):
+    image = harness.image()
+    harness.ocr.then_text("M1LK 3.49 BREAD 2.50 T0TAL 30", method="easyocr", quality=0.1)
+    harness.ocr.vision_text = OCR_TEXT
+    harness.llm.then_json(receipt_json(30.00, 3.49, 2.50))  # off by 24.01 (large)
+    harness.llm.then_json(receipt_json(40.00, 3.49, 2.50))  # focused-context retry: worse
+    harness.llm.then_json(receipt_json(6.49, 3.49, 2.50))   # after OCR_FALLBACK: off by 0.50
+
+    result = harness.run(image)
+
+    assert result.retries == ["RAG_FOCUSED_CONTEXT", "OCR_FALLBACK"]
+    assert result.status == PipelineStatus.PARTIAL
+    assert result.raw_data["total"] == 6.49
+    assert result.ocr_method == "vision"
+    assert result.ocr_text == OCR_TEXT
+
+
+def test_vision_tokens_from_ocr_stage_are_counted(harness):
+    image = harness.image()
+    harness.ocr.then_text(OCR_TEXT, method="vision", quality=0.8, vision_tokens=(25_000, 300))
+    harness.llm.then_json(receipt_json(5.99, 3.49, 2.50))   # LLM usage: 100 in / 20 out
+
+    result = harness.run(image)
+
+    assert result.status == PipelineStatus.SUCCESS
+    assert (result.vision_input_tokens, result.vision_output_tokens) == (25_000, 300)
+    assert (result.token_usage.input_tokens, result.token_usage.output_tokens) == (25_100, 320)
+    [row] = harness.saved_receipts()
+    assert (row.input_tokens, row.output_tokens) == (25_100, 320)
+    assert float(row.estimated_cost) == pytest.approx(result.token_usage.get_estimated_cost(), abs=1e-6)
+
+
+def test_vision_tokens_from_parser_reocr_are_counted(harness):
+    image = harness.image()
+    harness.ocr.then_text("M1LK 3.4? T0TAL", method="easyocr", quality=0.1)
+    harness.ocr.vision_text = OCR_TEXT
+    harness.ocr.vision_usage = (25_000, 300)
+    harness.llm.then_text("{}").then_json(receipt_json(5.99, 3.49, 2.50))
+
+    result = harness.run(image)
+
+    assert result.status == PipelineStatus.SUCCESS
+    assert (result.vision_input_tokens, result.vision_output_tokens) == (25_000, 300)
+    assert (result.token_usage.input_tokens, result.token_usage.output_tokens) == (25_200, 340)
+
+
+def test_no_vision_means_no_vision_tokens(harness):
+    image = harness.image()
+    harness.ocr.then_text(OCR_TEXT, quality=0.9)
+    harness.llm.then_json(receipt_json(5.99, 3.49, 2.50))
+
+    result = harness.run(image)
+
+    assert (result.vision_input_tokens, result.vision_output_tokens) == (0, 0)
+    assert (result.token_usage.input_tokens, result.token_usage.output_tokens) == (100, 20)
+
+
+def test_empty_reply_with_zero_total_is_a_failure_and_not_saved(harness):
+    """{"items": [], "total": 0} used to be saved as PARTIAL while saying nothing was extracted."""
+    image = harness.image()
+    harness.ocr.then_text(OCR_TEXT, quality=0.9)
+    harness.llm.then_json({"date": None, "total": 0, "items": []})
+
+    result = harness.run(image)
+
+    assert result.status == PipelineStatus.FAILURE
+    assert "No receipt data extracted" in result.error
+    assert harness.saved_receipts() == []
+
+
 @pytest.mark.parametrize("reply", [receipt_json(None), "not json at all"])
 def test_nothing_usable_is_a_failure_and_not_saved(harness, reply):
     image = harness.image()

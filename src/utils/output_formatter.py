@@ -139,6 +139,10 @@ def format_receipt_result(result: Dict[str, Any]) -> str:
         output.append(f"- Input: {input_tokens}")
         output.append(f"- Output: {output_tokens}")
         output.append(f"- Total: {total_tokens}")
+        vision_in = token_usage.get('vision_input_tokens', 0)
+        vision_out = token_usage.get('vision_output_tokens', 0)
+        if vision_in or vision_out:
+            output.append(f"- Vision (included above): {vision_in} input / {vision_out} output")
 
     # Validation summary
     if validation_error:

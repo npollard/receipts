@@ -28,6 +28,10 @@ def has_meaningful_receipt_data(parsed_data: dict) -> bool:
     )
 
 
+def _is_nonzero_number(value) -> bool:
+    return _is_number(value) and Decimal(str(value)) != 0
+
+
 def _is_number(value) -> bool:
     if isinstance(value, bool) or value is None:
         return False
@@ -63,8 +67,9 @@ class ValidationService:
         """Decide what the pipeline does with a ParsingResult.
 
         Valid: the parse validated and has at least one item and a total.
-        Partial: it did not validate, but the model returned some items or a total
-        worth keeping for review. Anything else is rejected.
+        Partial: it did not validate, but the model returned some items, or a non-zero
+        total, worth keeping for review. Anything else is rejected: no items plus a zero
+        or missing total is the model's "nothing found" answer, not a receipt.
         """
         errors = [parsing_result.error] if parsing_result.error else []
 
@@ -79,7 +84,7 @@ class ValidationService:
         raw = parsing_result.raw_data if isinstance(parsing_result.raw_data, dict) else {}
         items = raw.get("items")
         has_items = isinstance(items, list) and any(isinstance(item, dict) for item in items)
-        has_some_data = has_items or _is_number(raw.get("total"))
+        has_some_data = has_items or _is_nonzero_number(raw.get("total"))
         return ReceiptValidation(is_valid=False, preserve_partial=has_some_data, errors=errors)
 
     def validate_response_content(self, response) -> APIResponse:

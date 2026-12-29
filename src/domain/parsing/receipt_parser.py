@@ -1,6 +1,7 @@
 """Core receipt parsing functionality"""
 
-from typing import Callable, List, Optional
+from decimal import Decimal, InvalidOperation
+from typing import Callable, List, Optional, Tuple
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -15,6 +16,40 @@ logger = get_parser_logger(__name__)
 
 MAX_VALIDATION_RETRIES = 2
 LOW_OCR_QUALITY = 0.25
+
+
+def _number(value) -> Optional[Decimal]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    return number if number.is_finite() else None
+
+
+def attempt_rank(result: ParsingResult) -> Tuple:
+    """Sort key for parse attempts: lower is better.
+
+    A valid attempt first; then, among attempts with at least one item and a numeric
+    total, the smallest |total - sum of item prices| (ties: more items); then attempts
+    with items but no comparable total, by item count; then JSON with nothing in it;
+    then no JSON at all.
+    """
+    if result.valid:
+        return (0,)
+    raw = result.raw_data if isinstance(result.raw_data, dict) else None
+    if raw is None:
+        return (4,)
+    items = raw.get("items")
+    items = [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+    if not items:
+        return (3,)
+    total = _number(raw.get("total"))
+    if total is not None:
+        prices = sum((_number(item.get("price")) or Decimal("0")) for item in items)
+        return (1, abs(total - prices), -len(items))
+    return (2, -len(items))
 
 
 def create_default_llm(model_name: str, temperature: float) -> LanguageModelInterface:
@@ -79,24 +114,34 @@ Expected JSON format:
     def parse_with_validation_driven_retry(self, ocr_text: str, image_path: str = None) -> ParsingResult:
         """Parse, then retry according to the validation error. Never raises.
 
-        Returns the first valid result. Otherwise returns the best invalid attempt
-        (`valid=False`, `parsed=None`, `raw_data` set when the model produced any JSON).
-        Token usage covers every attempt; `retries` lists the strategies used.
+        Returns the first valid result. Otherwise returns the best invalid attempt by
+        `attempt_rank` (`valid=False`, `parsed=None`, `raw_data` set when the model produced
+        any JSON; `ocr_text` / `ocr_method` set when that attempt was parsed from re-OCR text).
+        `token_usage` covers every parse call, `vision_usage` every Vision re-OCR;
+        `retries` lists the strategies used.
         """
         self.current_retries = []
         strategies = self._retry_strategies()
         usage = TokenUsage()
+        vision_usage = TokenUsage()
         best: Optional[ParsingResult] = None
+        reocr_methods: List[str] = []
 
         def finish(result: ParsingResult) -> ParsingResult:
             result.token_usage = usage
+            result.vision_usage = vision_usage
             result.retries = list(self.current_retries)
+            result.reocr_methods = list(reocr_methods)
             return result
 
         def record(result: ParsingResult) -> bool:
             nonlocal best
+            if result.ocr_method:
+                reocr_methods.append(result.ocr_method)
             usage.add_usage(result.token_usage.input_tokens, result.token_usage.output_tokens)
-            if result.raw_data is not None or best is None:
+            vision_usage.add_usage(result.vision_usage.input_tokens, result.vision_usage.output_tokens)
+            # Keep the best attempt so far; on a tie the earlier one stays.
+            if best is None or attempt_rank(result) < attempt_rank(best):
                 best = result
             return result.valid
 
@@ -138,6 +183,8 @@ Expected JSON format:
                 valid=False,
                 raw_data=best.raw_data,
                 error=best.error or "Validation failed",
+                ocr_text=best.ocr_text,
+                ocr_method=best.ocr_method,
             ))
         except Exception as e:  # defensive: never raise to the pipeline
             logger.error(f"Unexpected error in validation-driven retry: {e}")

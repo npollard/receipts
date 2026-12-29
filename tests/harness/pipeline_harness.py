@@ -37,8 +37,10 @@ def receipt_json(total: Optional[float], *prices: float, date: str = "2026-01-15
 class ScriptedOCR:
     """OCR edge fake. Each call to extract_text_with_observability takes the next step.
 
-    A step is a string (text, method "easyocr"), a tuple (text, method, quality) or an
-    exception to raise. When the script runs out, the default step repeats.
+    A step is a string (text, method "easyocr"), a tuple (text, method, quality[, vision
+    tokens as (input, output)]) or an exception to raise. When the script runs out, the
+    default step repeats. A call with use_vision_fallback=True is the parser's re-OCR: it
+    returns `vision_text` and reports `vision_usage` tokens, without taking a step.
     """
 
     def __init__(self, default: Union[str, tuple, Exception, None] = None):
@@ -47,10 +49,12 @@ class ScriptedOCR:
         self.calls: List[str] = []
         self.vision_calls: List[str] = []
         self.vision_text = ""
+        self.vision_usage = (0, 0)
         self.quality = 0.9
 
-    def then_text(self, text: str, method: str = "easyocr", quality: float = 0.9) -> "ScriptedOCR":
-        self._steps.append((text, method, quality))
+    def then_text(self, text: str, method: str = "easyocr", quality: float = 0.9,
+                  vision_tokens: tuple = (0, 0)) -> "ScriptedOCR":
+        self._steps.append((text, method, quality, vision_tokens))
         return self
 
     def then_raise(self, error: Exception) -> "ScriptedOCR":
@@ -58,17 +62,27 @@ class ScriptedOCR:
         return self
 
     def extract_text_with_observability(self, image_path: str, use_vision_fallback: bool = False):
+        if use_vision_fallback:
+            self.vision_calls.append(image_path)
+            return self.vision_text, self._obs(self.vision_text, "vision", 0.0, self.vision_usage)
         self.calls.append(image_path)
         step = self._steps.pop(0) if self._steps else self.default
         if step is None:
             raise AssertionError("ScriptedOCR has no step left for this call")
         if isinstance(step, Exception):
             raise step
-        text, method, quality = (step, "easyocr", self.quality) if isinstance(step, str) else step
+        if isinstance(step, str):
+            step = (step, "easyocr", self.quality)
+        text, method, quality = step[:3]
+        vision_tokens = step[3] if len(step) > 3 else (0, 0)
         self.quality = quality
-        obs = OCRObservability(method=method, start_time=0.0, end_time=0.01, quality_score=quality,
-                               text_length=len(text), confidence_threshold=0.7, attempted_methods=[method])
-        return text, obs
+        return text, self._obs(text, method, quality, vision_tokens)
+
+    @staticmethod
+    def _obs(text, method, quality, vision_tokens):
+        return OCRObservability(method=method, start_time=0.0, end_time=0.01, quality_score=quality,
+                                text_length=len(text), confidence_threshold=0.7, attempted_methods=[method],
+                                vision_input_tokens=vision_tokens[0], vision_output_tokens=vision_tokens[1])
 
     # Used by the parser's OCR-fallback retry strategy
     def extract_text(self, image_path: str, use_vision_fallback: bool = False) -> str:
