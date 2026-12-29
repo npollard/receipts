@@ -130,11 +130,64 @@ Docs audit (2026-12-28, before Phase 1)
 
 Phase 1: evaluation
 
-- [ ] Pick a public receipt dataset (CORD or SROIE) and add a small labeled subset, about 20–50
-      receipts, or a download script if the license doesn't allow committing it
-- [ ] Eval script: run a pipeline over the set and report field accuracy (merchant, date, total,
-      items), cost per receipt, time per receipt
-- [ ] Optional: private local labels for my own receipts, gitignored
+- [ ] Dataset: CORD (chosen 2026-12-29: item-level labels, has discounts; SROIE has no items).
+      Download script, data gitignored (keeps the repo light whatever the license allows).
+      Caveat: CORD is Indonesian, prices in rupiah with `.` as thousands separator ("25.000");
+      the parser assumes dollars, so the eval also counts values off by exactly 1000x
+- [x] Eval harness built (CLI, 2026-12-29, uncommitted on `phase1-eval`; 346 tests pass, 51 new
+      in `tests/eval/`). CORD v2 is CC BY 4.0 (credit kept in `eval/data/cord/ATTRIBUTION.txt`
+      and the script docstring); 1,000 receipts (train 800 / validation 100 / test 100); store and
+      payment fields were removed in v2, so no merchant or date to score
+  - `python -m eval.download_cord` (first 50 test receipts, stdlib only, via the Hugging Face
+    rows API; image URLs expire within a day, so download in one go)
+  - `python -m eval.run_eval --limit 20` (paid: about $0.006 typical, $0.094 worst case). Real
+    `Processor`, no database, one image at a time; results in `eval/results/<UTC>.json`
+  - Metrics: total correct, total off by exactly 1000x, item price precision / recall / F1
+    (multisets), name similarity for price-matched items, outcomes, false success (validated but
+    wrong total or item F1 < 1), retries, Vision calls, tokens, cost, time; all split by
+    has_discount
+- [ ] Dataset fit (raised 2026-12-29): CORD is Indonesian/rupiah, unlike the US receipts the app
+      targets, so its numbers mix in a currency/format problem. Candidate: WildReceipt (English,
+      at least some US receipts, item name/price, total, store, date; ~1,770 images). Its
+      original license is unconfirmed (one Hugging Face mirror says Apache-2.0), and its labels
+      are per text box, so items must be rebuilt by pairing name and price boxes. SROIE is
+      English/Malaysian with dot decimals but has no items. CORD could stay as a secondary
+      robustness set
+- [ ] CORD baseline: deferred (optional robustness check, not decision-driving)
+- [x] Metric caveats fixed in step 2: rates are over receipts with that field labeled, false
+      success uses labeled fields only, item-price 1000x rate added
+- [ ] Private set (decided 2026-12-29): 20–30 of my own receipts to start (hundreds are
+      available), phone photos like the app's real input, a deliberate mix (grocery, restaurant
+      with tip, pharmacy, long, coupons/discounts, faded). Lives in `eval/data/private/`
+      (gitignored), never committed, never quoted; only aggregate numbers leave my machine. This
+      is the set that drives decisions; a public set (WildReceipt if its license allows) is for
+      published numbers
+  - Labeling: a draft per receipt pre-filled by a different, stronger model (gpt-4o reading the
+    image, not the pipeline under test), then I check and correct every field and mark it
+    verified. Only verified labels are scored. Risk: drafts can anchor me toward the model's
+    answer, so check against the paper, not the draft
+  - Scores merchant and date too (CORD can't)
+- [x] Private-set harness built (CLI, 2026-12-29, uncommitted on `phase1-eval`; 370 tests pass).
+      `eval/draft_labels.py` (gpt-4o, strict JSON schema, never overwrites, asks before
+      spending), `--dataset private` in `run_eval.py` (verified labels only; printed output has
+      no receipt contents; library logs muted), merchant/date metrics, `eval/README.md`. The CLI
+      ran `draft_labels --help` once against instructions (argument parsing only, no API call)
+- [ ] Photos into `eval/data/private/images/` as JPEG (iPhone HEIC isn't accepted by the
+      OpenAI API or the pipeline's image list): `sips -s format jpeg x.heic --out x.jpg`, or
+      set the camera to Most Compatible
+- [ ] Draft (`python -m eval.draft_labels`), verify every label against paper, then
+      `python -m eval.run_eval --dataset private --limit 50`
+- [ ] Questions for the first private results:
+  - Coupon/discount lines: labels keep them out of items (in `discount`), but the pipeline
+    makes items sum to the total, so it may list them as negative items; that would lower
+    price F1 and flag false successes on correct answers. Decide which convention is "right"
+  - Tax lines as items, same question
+  - Does the pipeline's date come out ISO? A non-ISO date scores as wrong
+  - Merchant scores 0 until the parser extracts one (its schema is date, items, total):
+    a pipeline gap for Phase 2
+- [ ] Small follow-ups: `openai` is imported directly by `eval/draft_labels.py` but only
+      installed via langchain-openai (pin it in requirements-dev.txt); `.gif` is accepted by
+      `draft_labels` but not by `run_eval`
 
 Phase 2: compare pipelines, with numbers
 

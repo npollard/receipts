@@ -24,3 +24,7 @@ receipts.db
 # Build artifacts
 dist/
 build/
+
+# Evaluation data (downloaded) and results
+eval/data/
+eval/results/

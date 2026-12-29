@@ -1,0 +1,266 @@
+"""run_eval end to end on a tiny invented dataset, and download_cord with a fake fetch.
+
+The real Processor, ReceiptParser and ValidationService run; OCR and the LLM are the
+harness's scripted fakes; there is no database. Nothing touches the network or EasyOCR.
+"""
+
+import json
+from datetime import datetime, timezone
+from decimal import Decimal
+
+import pytest
+
+import eval.run_eval as run_eval
+from eval.download_cord import download, image_extension, rows_url
+from eval.labels import read_label, write_label
+from tests.harness.pipeline_harness import PipelineHarness
+
+
+def item(name, price):
+    return {"name": name, "quantity": Decimal(1), "price": Decimal(price)}
+
+
+def write_receipt(folder, stem, items, total, has_discount=False):
+    (folder / f"{stem}.jpg").write_bytes(f"invented image {stem}".encode())
+    write_label(folder / f"{stem}.json", {
+        "items": items, "subtotal": None, "discount": Decimal(-1000) if has_discount else None, "tax": None,
+        "total": Decimal(total), "currency": "IDR", "has_discount": has_discount,
+    })
+
+
+def llm_json(total, *items):
+    return {"date": "2026-01-15", "total": total,
+            "items": [{"description": name, "price": price} for name, price in items]}
+
+
+@pytest.fixture
+def dataset(tmp_path):
+    folder = tmp_path / "cord" / "test"
+    folder.mkdir(parents=True)
+    write_receipt(folder, "test-0000", [item("ICED TEA", 15000), item("FRIED RICE", 25000)], 40000)
+    write_receipt(folder, "test-0001", [item("NOODLES", 18000)], 18000, has_discount=True)
+    write_receipt(folder, "test-0002", [item("COFFEE", 22000)], 22000)
+    (folder / "orphan.json").write_text("{}")   # a label without an image is skipped
+    return tmp_path / "cord"
+
+
+class CrashOn:
+    """Wraps a Processor; raises for one image, like an unexpected bug would."""
+
+    def __init__(self, processor, name):
+        self.processor, self.name = processor, name
+
+    def process(self, image_path):
+        if image_path.endswith(self.name):
+            raise RuntimeError("invented crash")
+        return self.processor.process(image_path)
+
+
+def test_run_eval_end_to_end(tmp_path, dataset):
+    harness = PipelineHarness(tmp_path, persist=False)
+    harness.ocr.default = "ICED TEA 15.000\nFRIED RICE 25.000\nTOTAL 40.000"
+    harness.llm.then_json(llm_json(40000, ("Iced Tea", 15000), ("Fried Rice", 25000)))
+    harness.llm.then_json(llm_json(18.0, ("Noodles", 18.0)))   # thousands separator read as a decimal point
+    output = []
+
+    path = run_eval.main(["--data-dir", str(dataset), "--split", "test"],
+                         processor=CrashOn(harness.processor, "test-0002.jpg"),
+                         results_dir=tmp_path / "results", log=output.append,
+                         now=lambda: datetime(2026, 12, 29, 9, 30, tzinfo=timezone.utc))
+
+    assert path == tmp_path / "results" / "20261229T093000Z.json"
+    results = json.loads(path.read_text())
+    first, second, crashed = (record["metrics"] for record in results["receipts"])
+    assert [record["id"] for record in results["receipts"]] == ["test-0000", "test-0001", "test-0002"]
+
+    assert first["outcome"] == "success" and first["total_correct"] and first["price_f1"] == 1.0
+    assert first["false_success"] is False
+    assert first["parse_input_tokens"] == 100 and first["vision_calls"] == 0
+    assert first["ocr_methods"] == ["easyocr"] and first["estimated_cost"] > 0
+
+    assert second["outcome"] == "success" and second["total_x1000"] and second["false_success"]
+    assert second["has_discount"] is True
+
+    assert crashed["outcome"] == "failure"
+    assert crashed["error"] == "RuntimeError: invented crash"
+
+    overall = results["aggregate"]["overall"]
+    assert overall["receipts"] == 3 and overall["outcomes"] == {"success": 2, "failure": 1}
+    assert overall["false_success_rate"] == pytest.approx(1 / 3)
+    assert results["aggregate"]["with_discount"]["receipts"] == 1
+    assert results["meta"]["split"] == "test" and results["meta"]["receipts"] == 3
+    assert results["receipts"][0]["label"]["total"] == "40000"
+
+    text = "\n".join(output)
+    assert "Evaluating 3 receipts" in text and "Rough cost: about $0.0009" in text
+    assert "overall" in text and "with discount" in text and "without discount" in text
+    assert harness.ocr.vision_calls == []
+
+
+def test_limit_and_missing_data(tmp_path, dataset):
+    assert [label.stem for _, label in run_eval.find_receipts(dataset, "test", 2)] == ["test-0000", "test-0001"]
+    output = []
+    assert run_eval.main(["--data-dir", str(tmp_path / "nowhere")], processor=object(),
+                         results_dir=tmp_path / "results", log=output.append) is None
+    assert "python -m eval.download_cord" in output[0]
+    assert not (tmp_path / "results").exists()
+
+
+def test_cost_estimate_uses_the_dev_notes_prices():
+    typical, worst = run_eval.estimate_cost(20)
+
+    assert typical == pytest.approx(20 * 0.0003)
+    assert worst == pytest.approx(20 * (3 * 0.0003 + 0.0038))
+
+
+# -- download_cord ------------------------------------------------------------------------------
+
+def fake_rows(start, count, total_rows):
+    rows = []
+    for index in range(start, min(start + count, total_rows)):
+        ground_truth = {"gt_parse": {"menu": {"nm": f"ITEM {index}", "cnt": "1", "price": "10.000"},
+                                     "total": {"total_price": "10.000"}},
+                        "meta": {"image_id": index}}
+        rows.append({"row_idx": index, "row": {
+            "image": {"src": f"https://example.invalid/{index}/image.jpg?Expires=1"},
+            "ground_truth": json.dumps(ground_truth)}})
+    return {"rows": rows, "num_rows_total": total_rows}
+
+
+def test_download_writes_images_and_labels_without_the_network(tmp_path):
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        if url.startswith("https://datasets-server.huggingface.co/rows"):
+            query = dict(part.split("=") for part in url.split("?")[1].split("&"))
+            return json.dumps(fake_rows(int(query["offset"]), int(query["length"]), total_rows=3)).encode()
+        return b"invented image bytes"
+
+    written = download("test", limit=5, out_dir=tmp_path, fetch=fetch, log=lambda *_: None)
+
+    assert [path.name for path in written] == ["test-0000.json", "test-0001.json", "test-0002.json"]
+    assert (tmp_path / "test" / "test-0001.jpg").read_bytes() == b"invented image bytes"
+    label = read_label(tmp_path / "test" / "test-0001.json")
+    assert label["items"][0]["price"] == Decimal(10000) and label["total"] == Decimal(10000)
+    assert label["image"] == "test-0001.jpg" and label["source"]["row"] == 1
+    assert "CC BY 4.0" in (tmp_path / "ATTRIBUTION.txt").read_text()
+    assert calls[0] == rows_url("test", 0, 5)
+
+
+def test_download_pages_through_the_rows_api(tmp_path):
+    offsets = []
+
+    def fetch(url):
+        if "rows?" in url:
+            query = dict(part.split("=") for part in url.split("?")[1].split("&"))
+            offsets.append((int(query["offset"]), int(query["length"])))
+            return json.dumps(fake_rows(int(query["offset"]), int(query["length"]), total_rows=1000)).encode()
+        return b"x"
+
+    written = download("validation", limit=150, out_dir=tmp_path, fetch=fetch, log=lambda *_: None)
+
+    assert offsets == [(0, 100), (100, 50)]
+    assert len(written) == 150 and written[-1].name == "validation-0149.json"
+
+
+def test_image_extension():
+    assert image_extension("https://x.invalid/a/image.jpg?Expires=1") == ".jpg"
+    assert image_extension("https://x.invalid/a/image.png") == ".png"
+    assert image_extension("https://x.invalid/a/image") == ".jpg"
+
+
+# -- private dataset -----------------------------------------------------------------------------
+
+SECRETS = ("Maple Corner Bakery", "Sourdough", "Oat Latte", "Mystery Muffin", "2026-03-14", "15.50", "6.50", "9.00")
+
+
+def write_private(folder, stem, verified):
+    (folder / "images").mkdir(parents=True, exist_ok=True)
+    (folder / "labels").mkdir(parents=True, exist_ok=True)
+    (folder / "images" / f"{stem}.jpg").write_bytes(f"invented {stem}".encode())
+    (folder / "labels" / f"{stem}.json").write_text(json.dumps({
+        "merchant": "Maple Corner Bakery", "date": "2026-03-14",
+        "items": [{"name": "Sourdough Loaf", "quantity": "1", "price": "6.50"},
+                  {"name": "Oat Latte", "quantity": "1", "price": "9.00"}],
+        "subtotal": "15.50", "discount": None, "tax": None, "tip": None, "total": "15.50",
+        "has_discount": False, "verified": verified}))
+
+
+def test_run_eval_private_scores_verified_labels_only(tmp_path):
+    private = tmp_path / "private"
+    write_private(private, "r1", verified=True)
+    write_private(private, "r2", verified=False)
+    (private / "labels" / "r3.json").write_text('{"verified": true, "items": []}')   # no image: ignored
+    harness = PipelineHarness(tmp_path, persist=False)
+    harness.ocr.default = "SOURDOUGH LOAF 6.50\nOAT LATTE 9.00\nTOTAL 15.50"
+    harness.llm.then_json({"date": "2026-03-14", "total": 15.5,
+                           "items": [{"description": "Sourdough Loaf", "price": 6.5},
+                                     {"description": "Mystery Muffin", "price": 9.0}]})
+    output = []
+
+    path = run_eval.main(["--dataset", "private", "--data-dir", str(private)], processor=harness.processor,
+                         results_dir=tmp_path / "results", log=output.append,
+                         now=lambda: datetime(2026, 12, 29, 9, 30, tzinfo=timezone.utc))
+
+    results = json.loads(path.read_text())
+    assert [record["id"] for record in results["receipts"]] == ["r1"]
+    metrics = results["receipts"][0]["metrics"]
+    assert metrics["outcome"] == "success" and metrics["total_correct"] and metrics["price_f1"] == 1.0
+    assert metrics["date_correct"] is True
+    assert metrics["merchant_correct"] is False   # the pipeline doesn't extract a merchant yet
+    assert results["meta"]["dataset"] == "private" and results["meta"]["split"] is None
+    assert results["aggregate"]["overall"]["labeled"] == {"total": 1, "items": 1, "merchant": 1, "date": 1}
+
+    text = "\n".join(output)
+    assert "Skipped 1 unverified label(s)" in text and "Evaluating 1 receipts" in text
+    assert "[1/1] r1: success, total ok, price F1 1.00" in text
+    assert "merchant ok" in text and "date ok" in text and "lab merch" in text
+    for secret in SECRETS:
+        assert secret not in text, secret
+
+
+def test_summary_table_and_lines_hold_no_receipt_contents():
+    from eval.metrics import aggregate, score_receipt
+
+    gold = {"items": [{"name": "Sourdough Loaf", "quantity": None, "price": Decimal("6.50")}],
+            "total": Decimal("15.50"), "merchant": "Maple Corner Bakery", "date": "2026-03-14",
+            "has_discount": False}
+    guess = {"outcome": "partial", "total": Decimal("9.00"), "merchant": "Maple Corner",
+             "date": "2026-03-14", "items": [{"name": "Oat Latte", "price": Decimal("9.00")}],
+             "error": "Total 9.00 does not match sum of items 6.50"}
+    row = score_receipt(gold, guess)
+
+    text = run_eval.summary_table(aggregate([row])) + "\n" + run_eval.receipt_line(1, 1, "r1", row)
+
+    for secret in SECRETS + ("Maple Corner",):
+        assert secret not in text, secret
+
+
+def test_private_with_nothing_verified(tmp_path):
+    private = tmp_path / "private"
+    write_private(private, "r1", verified=False)
+    output = []
+
+    assert run_eval.main(["--dataset", "private", "--data-dir", str(private)], processor=object(),
+                         results_dir=tmp_path / "results", log=output.append) is None
+    assert "Skipped 1 unverified" in output[0] and "No verified receipts" in output[1]
+
+
+def test_private_mode_mutes_library_logs_only_while_running(tmp_path, monkeypatch):
+    import logging
+
+    private = tmp_path / "private"
+    write_private(private, "r1", verified=True)
+    seen = []
+
+    class Processor:
+        def process(self, image_path):
+            seen.append(logging.getLogger("domain").isEnabledFor(logging.ERROR))
+            raise RuntimeError("invented")
+
+    run_eval.main(["--dataset", "private", "--data-dir", str(private)], processor=Processor(),
+                  results_dir=tmp_path / "results", log=lambda *_: None)
+
+    assert seen == [False]
+    assert logging.getLogger("domain").isEnabledFor(logging.ERROR)
