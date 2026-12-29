@@ -19,50 +19,28 @@ Commits:
 | `3809d68` | `main.py` → batch → `Processor`: saves, dedups, real usage totals; per-1M pricing |
 | `9f69843` | OCR via `OCRService` (EasyOCR → Vision); real MIME types; `VisionProcessor` removed |
 | `d707954` | `image_hash` unique per user, 5 indexes; one safe SQLite migration |
+| `0b79634` | Phase 4 cleanup (dead code, fake-only tests, `utcnow`, missing-file hash, psycopg2) + `BASE_DIR` fix, test images removed (committed by you, 2026-12-28) |
 
 Tests: baseline 380 passed / 14 skipped (394, 54% testing only fakes) → 306 passed at `d707954`
-→ 216 passed / 0 skipped with the Phase 4 cleanup below. Every remaining test exercises production
+→ 216 passed / 0 skipped with the Phase 4 cleanup below → 221 passed / 0 failed on 2026-12-28
+(+4 `tests/test_settings.py`, +1 `tests/test_main_dotenv.py`, casefold fix). Every remaining test exercises production
 code; fakes exist only for OCR and the LLM. No test can reach OpenAI (fake key, unroutable base URL).
 
-**Not finished. The tool-approval service stopped answering for file-deleting shell commands, so
-these steps are still open:**
+**Follow-up status (steps left open by the overnight run):**
 
-1. Phase 4 cleanup is done in the working tree but not committed. Its edits are in place
-   (`utcnow`, missing-file hashing, dead code, psycopg2, new domain properties), but 16 files
-   still need deleting, so the suite won't collect until they are gone. To finish:
+1. [x] Phase 4 cleanup: done and committed in `0b79634` (the 16 leftover files deleted with
+   `git rm`; the suite collects again).
 
-   ```
-   git rm -rq src/services/retry_service.py src/services/file_service.py \
-     src/domain/parsing/ai_parsing.py src/user_manager.py \
-     tests/services/test_retry_service.py tests/services/test_file_service.py \
-     tests/integration/test_performance.py tests/integration/test_env_setup.py \
-     tests/integration/test_user_management.py tests/unit \
-     tests/property/test_parsing_properties.py tests/property/test_hashing_properties.py \
-     tests/property/test_validation_properties.py
-   python -m pytest -q          # expect 220 tests (216 + 4 in tests/test_settings.py); see the
-                                # hashing follow-up below: 1 currently fails
-   git add -A && git commit -m "Remove dead code and fake-only tests; utcnow, missing-file hash, drop psycopg2"
-   ```
+2. [x] Local `receipts.db` migrated 2026-12-28 with `migrations/migrate_schema.py`. Backup at
+   `receipts.backup-20261228.db` (ignored by git via `*.db`). The second run was a no-op. 1 user
+   kept; the 2 `failed` receipts were dropped as planned (still in the backup).
 
-2. The local `receipts.db` is not migrated yet. The dry run is done: 1 user, 2 `failed` receipts with no
-   parsed data, 0 line items, plus an empty stray `receipt_items` table, 47 indexes and 3 triggers.
-   Its schema is older than the models, so the current code can't save into it until it is migrated.
-   The script writes `receipts.backup-<YYYYMMDD>.db` before it changes anything:
-
-   ```
-   python migrations/migrate_schema.py receipts.db
-   python migrations/migrate_schema.py receipts.db   # second run: "already matches", no-op
-   ```
-
-   The two `failed` rows are dropped (they would otherwise block reprocessing those images). They
-   stay in the backup.
-
-3. `git checkout master` (the working tree was left on the overnight branch).
+3. [ ] Merge `overnight/audit-fixes` into `master` or keep the branch, then `git checkout master`
+   (the working tree is still on the overnight branch).
 
 Open questions for you:
 
-- ~~`screenshot.png` / `test.png`~~: removed from the working tree 2026-12-28 (plain `rm`, you
-  stage the deletions); they were text-parsing test images and nothing referenced them
+- ~~`screenshot.png` / `test.png`~~: removed 2026-12-28 (`0b79634`); they were text-parsing test images and nothing referenced them
 - ~~`src/receipts.db`~~: deleted 2026-12-28 (was 0 bytes). It existed because the default
   `DATABASE_URL` pointed into `src/`, fixed below
 - `pyproject.toml` `py-modules` is now just `api_response`. The editable install keeps working;
@@ -71,6 +49,62 @@ Open questions for you:
 Run costs to expect: about 15 s of EasyOCR per image on CPU, then one gpt-4o-mini parse (about
 1k input / 200 output tokens, roughly $0.0003) and a retry only when validation fails. All 5 images
 in `imgs/` scored 0.73–0.79 on EasyOCR, so no Vision calls.
+
+## Roadmap
+
+Goal: this is mainly a project for experimenting with AI and showing it on a resume. The real
+value is measuring AI behavior and deciding things based on the numbers. A phone app (photo →
+cloud processing → spending view) is a someday-maybe, not a target.
+
+Constraints:
+
+- Real receipts in `imgs/` never go into the repo: no images, OCR text, or labels derived from
+  them. Published numbers use a public dataset
+- Dev laptop is a fanless MacBook Air. EasyOCR on CPU pegs every core, which is what caused the
+  earlier overheating. Real runs: one image at a time, torch capped at 2–4 threads. Tests never
+  run real OCR
+
+Phase 0: first real run
+
+- [ ] `python main.py` on the 5 local images: check saves, statuses, cost summary (expect about
+      $0.0015 total, about 75 s)
+- [ ] Run it again: all 5 should come back as duplicates with 0 tokens
+- [ ] Decide: merge `overnight/audit-fixes` into `master`, or keep the branch (same as Morning
+      report step 3)
+
+Phase 1: evaluation (the most valuable step for a resume)
+
+- [ ] Pick a public receipt dataset (CORD or SROIE) and add a small labeled subset, about 20–50
+      receipts, or a download script if the license doesn't allow committing it
+- [ ] Eval script: run a pipeline over the set and report field accuracy (merchant, date, total,
+      items), cost per receipt, time per receipt
+- [ ] Optional: private local labels for my own receipts, gitignored
+
+Phase 2: compare pipelines, with numbers
+
+- [ ] EasyOCR + gpt-4o-mini (current) vs vision-only (image straight to the model) vs one or two
+      other models
+- [ ] Structured output (`with_structured_output` / JSON-schema mode) against today's
+      parse-and-retry loop
+- [ ] Results table goes in the README
+
+Phase 3: simplify, based on what Phase 2 shows
+
+- [ ] One settings object loaded once (pydantic-settings) instead of import-time globals
+- [ ] Flatten modules toward about six: ocr, extract, models, store, pipeline, cli
+- [ ] Drop the `ProcessPoolExecutor`. Default to one image at a time; keep the thread caps
+- [ ] If vision-only wins: remove EasyOCR, torch and the thread machinery entirely
+- [ ] Alembic for future schema changes
+
+Phase 4: show it off
+
+- [ ] README: what it does, architecture diagram, eval results table, how the AI parts are tested
+      (fakes only at the OCR/LLM boundary)
+- [ ] One line on how the pipeline could later run in an AWS Lambda behind an upload endpoint,
+      since OCR, LLM and storage are already passed in
+
+Someday: phone app → upload to the cloud → same pipeline in Lambda → spending view. Nothing to
+build now.
 
 ## Environment
 
@@ -339,12 +373,15 @@ Medium / cleanup:
       was `src/`. Now the repo root (`Path(__file__).resolve().parent.parent.parent`), so the
       default is the root `receipts.db`, the test default `test_receipts.db` and `IMAGES_DIR`
       the root `imgs/`. Empty `src/receipts.db` deleted. Tests: `tests/test_settings.py`
-      (BASE_DIR, default URL/path with `DATABASE_URL` unset, test default, explicit URL wins)
-- [ ] `calculate_receipt_data_hash` lower-cases descriptions with `.lower()`, which doesn't make
+      (BASE_DIR, default URL/path with `DATABASE_URL` unset, test default, explicit URL wins; 0b79634)
+- [x] `calculate_receipt_data_hash` lower-cased descriptions with `.lower()`, which doesn't make
       case variants equal for every character: `'µ'` (micro sign) → upper `'Μ'` → lower `'μ'`.
       Found by `property/test_domain_properties.py::test_content_hash_ignores_item_order_and_description_case`,
-      which fails now. Fix: `.casefold()` in `core/hashing.py` (changes stored hashes only for
-      such characters; the local DB has no successful receipts yet), or narrow the test to ASCII
-- [ ] `main.py` imports `config` (line 22) before `load_dotenv()` (line 28), so a `DATABASE_URL`
-      in `.env` would be ignored (`settings.DATABASE_URL` is computed at import). Harmless today
-      (`.env` sets none); move `load_dotenv()` above the `config` import if you ever add one
+      which failed. Fixed 2026-12-28: `.casefold()` in `core/hashing.py` (changes hashes only for
+      such characters, e.g. `ß` → `ss`; the migrated DB holds no receipts, so nothing to recompute)
+- [x] `main.py` imported `config` before calling `load_dotenv()`, so a `DATABASE_URL` in `.env`
+      was ignored (`settings.DATABASE_URL` is computed at import). Fixed 2026-12-28: `load_dotenv()`
+      is now the first thing `main.py` does, above the `config.runtime_config` import (that import
+      already loads `config/settings.py`). So `.env` now also reaches `create_config_from_env()`
+      (thread limits). Test: `tests/test_main_dotenv.py` runs a copy of `main.py` from a temp dir
+      with its own `.env`, in a subprocess, so the real `.env` is never read or changed

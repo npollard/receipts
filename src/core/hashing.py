@@ -81,7 +81,7 @@ def calculate_receipt_data_hash(receipt_data: Dict[str, Any]) -> str:
         for item in items:
             if isinstance(item, dict):
                 normalized_item = {
-                    'description': str(item.get('description', '')).lower().strip(),
+                    'description': str(item.get('description', '')).casefold().strip(),
                     'price': float(item.get('price', 0)),
                     'quantity': float(item.get('quantity', 1))
                 }

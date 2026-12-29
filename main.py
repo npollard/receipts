@@ -1,5 +1,11 @@
 """Main entry point for receipt processing application"""
 
+# Load .env first: importing anything from `config` computes its settings (DATABASE_URL, ...)
+# from the environment at import time, so .env must already be applied.
+from dotenv import load_dotenv
+
+load_dotenv()
+
 # =============================================================================
 # CRITICAL: Enforce thread limits BEFORE any imports that might load
 # torch, numpy, or easyocr. This prevents hidden parallelism.
@@ -17,15 +23,12 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from dotenv import load_dotenv
-
 from config import DATABASE_URL, DEFAULT_USER_EMAIL
 from core.logging import setup_logging
 from pipeline.processor import validate_and_get_image_files
 from services.batch_service import BatchProcessingService
 from services.token_service import TokenUsageService
 
-load_dotenv()
 setup_logging(level="INFO")
 logger = logging.getLogger(__name__)
 logger.debug(_runtime_config.get_summary())
