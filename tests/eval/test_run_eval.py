@@ -264,3 +264,18 @@ def test_private_mode_mutes_library_logs_only_while_running(tmp_path, monkeypatc
 
     assert seen == [False]
     assert logging.getLogger("domain").isEnabledFor(logging.ERROR)
+
+
+def test_private_set_finds_heic_photos_in_any_case(tmp_path):
+    private = tmp_path / "private"
+    write_private(private, "r1", verified=True)
+    (private / "images" / "r1.jpg").rename(private / "images" / "r1.HEIC")
+    write_private(private, "r2", verified=True)
+    (private / "images" / "r2.jpg").rename(private / "images" / "r2.JPG")
+    (private / "images" / "r3.gif").write_bytes(b"x")
+    (private / "labels" / "r3.json").write_text('{"verified": true, "items": []}')
+
+    pairs, unverified = run_eval.find_private_receipts(private, 10)
+
+    assert [(image.name, label.name) for image, label in pairs] == [("r1.HEIC", "r1.json"), ("r2.JPG", "r2.json")]
+    assert unverified == 0

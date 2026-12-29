@@ -309,14 +309,14 @@ def _id_of(record: Any) -> Optional[str]:
 # -----------------------------------------------------------------------------
 
 def validate_and_get_image_files(paths):
-    import os
+    """Image files (core.images.SUPPORTED_IMAGE_SUFFIXES, any case) from files and directories."""
     from pathlib import Path
+
+    from core.images import find_images, is_supported_image
 
     # Handle single path (string or Path object)
     if isinstance(paths, (str, Path)):
         paths = [paths]
-
-    valid_extensions = {".png", ".jpg", ".jpeg", ".webp"}
 
     # Collect all image files
     image_files = []
@@ -327,13 +327,11 @@ def validate_and_get_image_files(paths):
         if not path_obj.exists():
             continue
 
-        # If it's a directory, scan for images
+        # If it's a directory, scan it (not recursively) for images, sorted by name
         if path_obj.is_dir():
-            for ext in valid_extensions:
-                image_files.extend(path_obj.glob(f"*{ext}"))
-                image_files.extend(path_obj.glob(f"*{ext.upper()}"))
-        # If it's a file with valid extension, add it
-        elif path_obj.is_file() and path_obj.suffix.lower() in valid_extensions:
+            image_files.extend(find_images(path_obj))
+        # If it's a file with a supported suffix, add it
+        elif path_obj.is_file() and is_supported_image(path_obj):
             image_files.append(path_obj)
 
     # Return list of strings for compatibility

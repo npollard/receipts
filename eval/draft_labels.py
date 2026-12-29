@@ -16,21 +16,19 @@ from dotenv import load_dotenv
 load_dotenv()
 
 import argparse
-import base64
 import json
-import mimetypes
 import sys
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from core.images import find_images, image_data_url
 from eval.labels import PRIVATE_CURRENCY, parse_iso_date
 
 EVAL_DIR = Path(__file__).resolve().parent
 DEFAULT_DATA_DIR = EVAL_DIR / "data" / "private"
 DEFAULT_MODEL = "gpt-4o"
 COST_PER_RECEIPT = 0.01  # rough: one gpt-4o call with one receipt image
-IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".gif")  # formats the OpenAI API accepts
 
 PROMPT = (
     "Transcribe this receipt exactly as printed. Return the merchant name, the date as "
@@ -71,17 +69,10 @@ def build_client():
 
 
 def pending_images(data_dir: Path) -> List[Path]:
-    """Images (in name order) that have no label file yet."""
-    images_dir, labels_dir = Path(data_dir) / "images", Path(data_dir) / "labels"
-    if not images_dir.is_dir():
-        return []
-    return [image for image in sorted(images_dir.iterdir())
-            if image.suffix.lower() in IMAGE_SUFFIXES and not (labels_dir / f"{image.stem}.json").exists()]
-
-
-def _data_url(image: Path) -> str:
-    mime = mimetypes.guess_type(image.name)[0] or "image/jpeg"
-    return f"data:{mime};base64,{base64.b64encode(image.read_bytes()).decode()}"
+    """Supported images (core.images: HEIC too, suffix in any case), in name order, with no label yet."""
+    labels_dir = Path(data_dir) / "labels"
+    return [image for image in find_images(Path(data_dir) / "images")
+            if not (labels_dir / f"{image.stem}.json").exists()]
 
 
 def _money(value: Any) -> Optional[str]:
@@ -103,7 +94,8 @@ def transcribe(client, image: Path, model: str) -> Dict[str, Any]:
         response_format=RESPONSE_FORMAT,
         messages=[{"role": "user", "content": [
             {"type": "text", "text": PROMPT},
-            {"type": "image_url", "image_url": {"url": _data_url(image), "detail": "high"}},
+            # Decoded like the pipeline's input (HEIC, EXIF orientation) and sent as JPEG
+            {"type": "image_url", "image_url": {"url": image_data_url(image), "detail": "high"}},
         ]}],
     )
     return json.loads(response.choices[0].message.content)

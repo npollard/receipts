@@ -4,6 +4,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 import eval.draft_labels as draft_labels
 from eval.labels import read_label
@@ -19,14 +20,13 @@ TRANSCRIPTION = {
 class FakeClient:
     """Stands in for openai.OpenAI: records each request, returns the scripted JSON."""
 
-    def __init__(self, reply=TRANSCRIPTION, fail_on=()):
-        self.requests, self.reply, self.fail_on = [], reply, fail_on
+    def __init__(self, reply=TRANSCRIPTION, fail_on_calls=()):
+        self.requests, self.reply, self.fail_on_calls = [], reply, fail_on_calls
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
 
     def create(self, **kwargs):
         self.requests.append(kwargs)
-        url = kwargs["messages"][0]["content"][1]["image_url"]["url"]
-        if any(marker in url for marker in self.fail_on):
+        if len(self.requests) in self.fail_on_calls:
             raise RuntimeError("invented API error")
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(self.reply)))])
 
@@ -35,8 +35,9 @@ class FakeClient:
 def private_dir(tmp_path):
     images = tmp_path / "private" / "images"
     images.mkdir(parents=True)
-    for name in ("a.jpg", "b.png", "c.jpg", "notes.txt"):
-        (images / name).write_bytes(f"invented {name}".encode())
+    for name, format in (("a.jpg", "JPEG"), ("b.png", "PNG"), ("c.jpg", "JPEG"), ("d.gif", "GIF")):
+        Image.new("RGB", (30, 20), "white").save(images / name, format=format)
+    (images / "notes.txt").write_text("not an image")
     return tmp_path / "private"
 
 
@@ -70,7 +71,8 @@ def test_drafts_are_written_unverified(private_dir):
     assert request["model"] == "gpt-4o"
     assert request["response_format"]["json_schema"]["strict"] is True
     assert request["messages"][0]["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
-    assert client.requests[1]["messages"][0]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+    # the PNG is decoded and sent as JPEG too
+    assert client.requests[1]["messages"][0]["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
 
 
 def test_existing_labels_are_never_overwritten(private_dir):
@@ -111,7 +113,7 @@ def test_confirm_yes_limit_and_model(private_dir):
 
 
 def test_a_failed_image_does_not_stop_the_rest_and_output_names_files_only(private_dir):
-    client = FakeClient(fail_on=("data:image/png",))
+    client = FakeClient(fail_on_calls=(2,))   # the second image, b.png
 
     code, output, _ = run(private_dir, "--yes", client=client)
 
@@ -127,3 +129,19 @@ def test_nothing_to_do(tmp_path):
     code, output, prompts = run(tmp_path / "empty", client=FakeClient())
 
     assert code == 0 and prompts == [] and output[0].startswith("No unlabeled images")
+
+
+def test_heic_photos_are_drafted_and_sent_as_jpeg(tmp_path):
+    import pillow_heif
+
+    images = tmp_path / "private" / "images"
+    images.mkdir(parents=True)
+    pillow_heif.from_pillow(Image.new("RGB", (30, 20), "white")).save(str(images / "IMG_0001.HEIC"))
+    client = FakeClient()
+
+    code, _, _ = run(tmp_path / "private", "--yes", client=client)
+
+    assert code == 0
+    assert (tmp_path / "private" / "labels" / "IMG_0001.json").exists()
+    url = client.requests[0]["messages"][0]["content"][1]["image_url"]["url"]
+    assert url.startswith("data:image/jpeg;base64,")

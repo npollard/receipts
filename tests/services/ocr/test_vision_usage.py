@@ -27,7 +27,8 @@ def service_with(tmp_path, easyocr_text=None, easyocr_error=None):
         return easyocr_text
     service._extract_easyocr_text = easy
     image = tmp_path / "r.png"
-    image.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 16)
+    from PIL import Image
+    Image.new("RGB", (8, 8), "white").save(image, format="PNG")   # Vision now decodes the file
     return service, str(image)
 
 

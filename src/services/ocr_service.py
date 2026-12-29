@@ -5,7 +5,6 @@ All OCR operations respect the centralized RuntimeConfig.
 """
 
 import re
-import mimetypes
 import os
 import sys
 import time
@@ -40,12 +39,11 @@ except ImportError:
     is_mps = False
 
 import easyocr
-from PIL import Image
 import numpy as np
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage
 
-from core.file_operations import encode_file_base64
+from core.images import image_data_url, load_image, to_array
 from core.logging import get_ocr_logger
 from core.exceptions import (
     OCRError, ImageProcessingError, TextExtractionError,
@@ -92,12 +90,6 @@ class OCRObservability:
             'vision_input_tokens': self.vision_input_tokens,
             'vision_output_tokens': self.vision_output_tokens,
         }
-
-
-def image_mime_type(image_path: str) -> str:
-    """MIME type for a Vision request, from the file extension (JPEG when unknown)."""
-    guessed, _ = mimetypes.guess_type(str(image_path))
-    return guessed if guessed and guessed.startswith("image/") else "image/jpeg"
 
 
 class OCRService(ImageProcessingInterface):
@@ -461,8 +453,8 @@ class OCRService(ImageProcessingInterface):
     def _extract_vision_text(self, image_path: str) -> str:
         """Extract text using OpenAI Vision API"""
         try:
-            # Convert image to base64
-            base64_image = encode_file_base64(image_path)
+            # Decoded once (HEIC, EXIF orientation, RGB) and sent as JPEG, like EasyOCR's input
+            image_url = image_data_url(image_path)
 
             vision_prompt = """
             Extract all text from this receipt image. Return ONLY the extracted text
@@ -476,7 +468,7 @@ class OCRService(ImageProcessingInterface):
                     {
                         "type": "image_url",
                         "image_url": {
-                            "url": f"data:{image_mime_type(image_path)};base64,{base64_image}",
+                            "url": image_url,
                             "detail": "auto"
                         }
                     }
@@ -491,6 +483,8 @@ class OCRService(ImageProcessingInterface):
 
             return extracted_text
 
+        except ImageProcessingError:
+            raise  # the file itself is unreadable: not a Vision API failure
         except Exception as e:
             logger.error(f"OpenAI Vision API error for {image_path}: {str(e)}")
             raise VisionAPIError(f"Vision OCR failed for {image_path}: {str(e)}") from e
@@ -568,26 +562,12 @@ class OCRService(ImageProcessingInterface):
             if not os.path.exists(image_path):
                 raise ImageProcessingError(f"Image file not found: {image_path}")
 
-            # Load and validate image
-            try:
-                image = Image.open(image_path)
-                image.verify()  # Verify image integrity
-
-                # Re-open image after verify (PIL requirement)
-                image = Image.open(image_path)
-            except (IOError, OSError) as e:
-                raise ImageProcessingError(f"Invalid or corrupted image file: {image_path} - {str(e)}")
-
-            # Convert to RGB if necessary
-            if image.mode != 'RGB':
-                try:
-                    image = image.convert('RGB')
-                except Exception as e:
-                    raise ImageProcessingError(f"Failed to convert image to RGB: {image_path} - {str(e)}")
+            # Decode (HEIC too), apply EXIF orientation, convert to RGB; raises ImageProcessingError
+            image = load_image(image_path)
 
             # Convert to numpy array for EasyOCR
             try:
-                image_array = np.array(image)
+                image_array = to_array(image)
 
                 # Defensive validation of image array
                 if image_array is None or not isinstance(image_array, np.ndarray):

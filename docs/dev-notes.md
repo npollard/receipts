@@ -172,9 +172,31 @@ Phase 1: evaluation
       spending), `--dataset private` in `run_eval.py` (verified labels only; printed output has
       no receipt contents; library logs muted), merchant/date metrics, `eval/README.md`. The CLI
       ran `draft_labels --help` once against instructions (argument parsing only, no API call)
-- [ ] Photos into `eval/data/private/images/` as JPEG (iPhone HEIC isn't accepted by the
-      OpenAI API or the pipeline's image list): `sips -s format jpeg x.heic --out x.jpg`, or
-      set the camera to Most Compatible
+- [x] HEIC ingestion (CLI, 2026-12-29, uncommitted on master; 378 tests pass): `core/images.py`
+      decodes once (pillow-heif, EXIF orientation, RGB) for EasyOCR, Vision and `draft_labels`;
+      one shared suffix list, any letter case. Pins pillow-heif 1.9.0 and Pillow 13.0.0 (the
+      pillow-heif install had already upgraded Pillow from 11)
+  - Behavior change: EXIF orientation was never applied before (EasyOCR got a Pillow array,
+    not a path), so sideways-tagged phone JPEGs were OCR'd sideways. Earlier numbers on such
+    images may move
+  - Vision now gets a re-encoded JPEG (q90, full size) instead of the file; EXIF/GPS no longer
+    sent to OpenAI
+- [x] Smoke test on Pillow 13 (2026-12-29, `python main.py --no-db`): real EasyOCR runs and HEIC
+      photos decode. Of the 15 results shown: 4 success, 7 partial, 4 failure, no Vision calls.
+      Findings to confirm with the eval:
+  - All 4 failures: OCR quality 0.28–0.53, just above the 0.25 Vision gate, and the parse
+    came back with no items. No retry ran at all: an empty parse never reaches a retry
+    strategy, and Vision re-OCR needs quality < 0.25. Candidate: retry (or Vision) on an
+    empty parse
+  - Negative item prices fail validation ("Price must be non-negative"), so refund, coupon
+    and discount lines can't be expressed as items, and receipts with them can't balance.
+    This settles the coupon question as a pipeline gap, not only a label convention
+  - Several partials have totals or prices off by a large factor (misread digits or decimal
+    points), and some long receipts come back with far fewer items than the total implies
+- [ ] Downscale model-bound JPEGs to a 2048 px long side: OpenAI shrinks to that anyway, so
+      no accuracy change, but full-size 24–48 MP phone photos make multi-MB uploads (20 MB
+      limit per image). EasyOCR input size is a separate, eval-driven question
+- [ ] Photos into `eval/data/private/images/`
 - [ ] Draft (`python -m eval.draft_labels`), verify every label against paper, then
       `python -m eval.run_eval --dataset private --limit 50`
 - [ ] Questions for the first private results:

@@ -7,7 +7,7 @@ the routing, scoring and observability code is real.
 import pytest
 
 from core.exceptions import ImageProcessingError, TextExtractionError
-from services.ocr_service import OCRService, image_mime_type
+from services.ocr_service import OCRService
 
 GOOD_TEXT = "CORNER GROCERY\nMILK 3.49\nBREAD 2.50\nEGGS 4.29\nSUBTOTAL 10.28\nTAX 0.82\nTOTAL 11.10\nTHANK YOU"
 
@@ -102,17 +102,16 @@ def test_forced_vision_skips_easyocr():
     assert engines.calls == ["vision"]
 
 
-@pytest.mark.parametrize("path, mime", [
-    ("a.jpg", "image/jpeg"), ("a.JPEG", "image/jpeg"), ("a.png", "image/png"),
-    ("a.webp", "image/webp"), ("a.gif", "image/gif"), ("noext", "image/jpeg"), ("a.txt", "image/jpeg"),
+@pytest.mark.parametrize("name, save", [
+    ("receipt.png", lambda image, path: image.save(path, format="PNG")),
+    ("receipt.HEIC", lambda image, path: __import__("pillow_heif").from_pillow(image).save(path)),
 ])
-def test_vision_mime_type_follows_the_file_extension(path, mime):
-    assert image_mime_type(path) == mime
+def test_vision_request_sends_the_decoded_image_as_jpeg(tmp_path, name, save):
+    import base64, io
+    from PIL import Image
 
-
-def test_vision_request_uses_the_files_mime_type(tmp_path):
-    png = tmp_path / "receipt.png"
-    png.write_bytes(b"\x89PNG fake")
+    path = tmp_path / name
+    save(Image.new("RGB", (40, 24), "white"), str(path))
     service = OCRService()
     sent = []
 
@@ -124,5 +123,19 @@ def test_vision_request_uses_the_files_mime_type(tmp_path):
 
     service.vision_llm = LLM()
 
-    assert service._extract_vision_text(str(png)) == "text"
-    assert sent[0].startswith("data:image/png;base64,")
+    assert service._extract_vision_text(str(path)) == "text"
+    assert sent[0].startswith("data:image/jpeg;base64,")
+    sent_image = Image.open(io.BytesIO(base64.b64decode(sent[0].split(",", 1)[1])))
+    assert sent_image.format == "JPEG" and sent_image.size == (40, 24)
+
+
+def test_vision_with_an_unreadable_file_is_an_image_error_not_an_api_error(tmp_path):
+    from core.exceptions import ImageProcessingError
+
+    bad = tmp_path / "receipt.jpg"
+    bad.write_bytes(b"not an image")
+    service = OCRService()
+    service.vision_llm = None   # must not be reached
+
+    with pytest.raises(ImageProcessingError):
+        service._extract_vision_text(str(bad))

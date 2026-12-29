@@ -35,6 +35,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from core.images import find_images
 from eval.labels import CURRENCY, PRIVATE_CURRENCY, label_to_json, read_label
 from eval.metrics import aggregate, score_receipt
 
@@ -42,7 +43,6 @@ EVAL_DIR = Path(__file__).resolve().parent
 DEFAULT_DATA_DIR = EVAL_DIR / "data" / "cord"
 DEFAULT_PRIVATE_DIR = EVAL_DIR / "data" / "private"
 DEFAULT_RESULTS_DIR = EVAL_DIR / "results"
-IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
 
 # Rough prices from docs/dev-notes.md (gpt-4o-mini): one parse call, one Vision OCR call.
 PARSE_COST = 0.0003
@@ -56,12 +56,17 @@ OUTCOMES = {"SUCCESS": "success", "PARTIAL": "partial"}
 def find_receipts(data_dir: Path, split: str, limit: int) -> List[Tuple[Path, Path]]:
     """(image, label) pairs from data_dir/split, in name order, at most `limit`."""
     folder = Path(data_dir) / split
-    pairs = []
-    for label_path in sorted(folder.glob("*.json")):
-        images = [label_path.with_suffix(s) for s in IMAGE_SUFFIXES if label_path.with_suffix(s).exists()]
-        if images:
-            pairs.append((images[0], label_path))
+    images = _images_by_stem(folder)
+    pairs = [(images[label.stem], label) for label in sorted(folder.glob("*.json")) if label.stem in images]
     return pairs[:limit]
+
+
+def _images_by_stem(folder: Path) -> Dict[str, Path]:
+    """Supported images (core.images, suffix in any case) by file stem; the first by name wins."""
+    images: Dict[str, Path] = {}
+    for image in find_images(folder):
+        images.setdefault(image.stem, image)
+    return images
 
 
 def find_private_receipts(data_dir: Path, limit: int) -> Tuple[List[Tuple[Path, Path]], int]:
@@ -69,15 +74,14 @@ def find_private_receipts(data_dir: Path, limit: int) -> Tuple[List[Tuple[Path, 
     plus how many labeled images were skipped as unverified."""
     images_dir, labels_dir = Path(data_dir) / "images", Path(data_dir) / "labels"
     pairs, unverified = [], 0
+    images = _images_by_stem(images_dir)
     for label_path in sorted(labels_dir.glob("*.json")):
-        images = [images_dir / f"{label_path.stem}{s}" for s in IMAGE_SUFFIXES
-                  if (images_dir / f"{label_path.stem}{s}").exists()]
-        if not images:
+        if label_path.stem not in images:
             continue
         if read_label(label_path, PRIVATE_CURRENCY).get("verified") is not True:
             unverified += 1
             continue
-        pairs.append((images[0], label_path))
+        pairs.append((images[label_path.stem], label_path))
     return pairs[:limit], unverified
 
 

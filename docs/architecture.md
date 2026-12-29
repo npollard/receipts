@@ -34,13 +34,16 @@
 ## Pipeline Flow (one image, `Processor.process`)
 
 ```
-Image
+Image file (.jpg/.jpeg/.png/.webp/.heic/.heif)
   │
   ▼
-Duplicate check (image hash) ── already saved ──→ DUPLICATED (no OCR, no cost, not recorded)
+Duplicate check (hash of the file's bytes) ── already saved ──→ DUPLICATED (no OCR, no cost, not recorded)
   │
   ▼
-OCR: EasyOCR ── quality < 0.25 or EasyOCR error ──→ OpenAI Vision
+Decode once (core/images.py): HEIC via pillow-heif, EXIF orientation applied, RGB
+  │
+  ▼
+OCR: EasyOCR ── quality < 0.25 or EasyOCR error ──→ OpenAI Vision (image sent as JPEG)
   │
   ▼
 LLM parse ──→ invalid? up to 2 retries:

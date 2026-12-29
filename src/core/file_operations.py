@@ -201,5 +201,5 @@ def get_image_files(directory: Union[str, Path], recursive: bool = True) -> list
     Returns:
         List of image file paths
     """
-    image_extensions = ['.jpg', '.jpeg', '.png', '.bmp', '.tiff', '.webp', '.gif']
-    return find_files_by_extension(directory, image_extensions, recursive)
+    from core.images import SUPPORTED_IMAGE_SUFFIXES
+    return find_files_by_extension(directory, list(SUPPORTED_IMAGE_SUFFIXES), recursive)

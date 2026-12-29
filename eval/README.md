@@ -23,7 +23,8 @@ Two datasets:
 
 ## Adding receipts to the private set
 
-1. Put the photos (`.jpg`, `.jpeg`, `.png`, `.webp` or `.gif`) in `eval/data/private/images/`.
+1. Put the photos (`.jpg`, `.jpeg`, `.png`, `.webp`, `.heic` or `.heif`, any letter case, so
+   iPhone photos can go in as taken) in `eval/data/private/images/`.
 2. Draft labels for the ones that have no label yet:
 
    ```bash
@@ -31,7 +32,8 @@ Two datasets:
    ```
 
    Each draft goes to `eval/data/private/labels/<same name>.json` with `"verified": false`.
-   gpt-4o reads the image directly (not through the pipeline). Existing label files are
+   gpt-4o reads the image directly (not through the pipeline), decoded the same way as the
+   pipeline's input (upright, sent as JPEG). Existing label files are
    never overwritten. Options: `--limit N`, `--yes`, `--model`.
 3. Verify each label **against the paper receipt, not the draft**: merchant, date
    (`yyyy-mm-dd`), every item (name, quantity, line price), subtotal, discount, tax, tip and

@@ -24,7 +24,7 @@ pip install -e .                       # required: makes src/ importable
 
 # Configure
 cp .env.example .env       # then set OPENAI_API_KEY in .env (main.py loads it)
-mkdir -p imgs              # Place receipt images here
+mkdir -p imgs              # Place receipt images here (.jpg, .jpeg, .png, .webp, .heic, .heif)
 
 # Run
 python main.py                       # Dev mode (single worker)
@@ -43,6 +43,10 @@ python main.py --usage-summary-only        # print saved usage and cost, process
 - **Database**: SQLite `receipts.db` at the repo root by default; set `DATABASE_URL` to use another.
 - **Upgrading an existing database**: `python migrations/migrate_schema.py receipts.db --dry-run`
   to see what would change, then without `--dry-run`. It backs the file up before changing anything.
+- **Images**: JPEG, PNG, WebP and HEIC/HEIF, in any letter case, so iPhone photos work as taken.
+  Each image is decoded once (`core/images.py`), turned upright from its EXIF orientation and converted
+  to RGB; EasyOCR and Vision both get that image (Vision as JPEG). Duplicates are still detected from
+  the original file's bytes.
 - **GPU**: OCR uses the GPU (Apple MPS or CUDA) when torch can; `OCR_USE_GPU=true/false` overrides.
 
 ## Architecture (High Level)
