@@ -183,3 +183,10 @@ def test_legacy_failed_row_does_not_block_and_is_replaced(repository, db_url, im
     assert outcome == "created"
     with get_read_session(db_url) as session:
         assert [r.status for r in session.query(OrmReceipt).all()] == ["success"]
+
+
+def test_saving_a_missing_image_is_a_storage_error(repository, tmp_path):
+    from core.exceptions import StorageError
+
+    with pytest.raises(StorageError, match="Failed to calculate image hash"):
+        repository.save_receipt(str(tmp_path / "missing.jpg"), "MILK", _parsed_receipt())

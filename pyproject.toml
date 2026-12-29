@@ -9,7 +9,7 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 # Top-level modules in src/ that are not inside a package; packages.find skips them.
-py-modules = ["api_response", "user_manager"]
+py-modules = ["api_response"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

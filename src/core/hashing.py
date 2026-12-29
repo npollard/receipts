@@ -14,17 +14,16 @@ def calculate_file_hash(file_path: str, chunk_size: int = 4096) -> str:
 
     Returns:
         SHA-256 hash as hexadecimal string
+
+    Raises:
+        FileNotFoundError: the file doesn't exist. (It used to hash the path string
+        instead, which made a missing image look like a real, dedupable one.)
     """
     hash_sha256 = hashlib.sha256()
-    try:
-        with open(file_path, "rb") as f:
-            # Read file in chunks to handle large files
-            for chunk in iter(lambda: f.read(chunk_size), b""):
-                hash_sha256.update(chunk)
-        return hash_sha256.hexdigest()
-    except FileNotFoundError:
-        # If file doesn't exist, hash the path as fallback
-        return hashlib.sha256(file_path.encode()).hexdigest()
+    with open(file_path, "rb") as f:
+        for chunk in iter(lambda: f.read(chunk_size), b""):
+            hash_sha256.update(chunk)
+    return hash_sha256.hexdigest()
 
 
 def calculate_image_hash(image_path: str) -> str:

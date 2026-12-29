@@ -2,6 +2,76 @@
 
 Running TODO list. Newest decisions at the top of each section; check items off as they land.
 
+## Morning report (overnight run, 2026-12-06/07)
+
+Branch `overnight/audit-fixes` (from `1b9bf6c`); `master` untouched, nothing pushed.
+
+Commits:
+
+| Commit | What |
+|---|---|
+| `fdfb9e0` | Test suite audit write-up (below) |
+| `fe664c7` | Validation-driven retries actually fire; one `ParsingResult` type |
+| `65dd84a` | One cached engine per database URL |
+| `91543f2` | `ValidationService.validate_receipt`: accept / keep partial / reject |
+| `e56de52` | `save_receipt` takes a `Receipt` or partial raw data; `find_by_image_hash` |
+| `3b06cb6` | `Processor` is the one real pipeline; harness drives it with fake OCR + LLM only |
+| `3809d68` | `main.py` → batch → `Processor`: saves, dedups, real usage totals; per-1M pricing |
+| `9f69843` | OCR via `OCRService` (EasyOCR → Vision); real MIME types; `VisionProcessor` removed |
+| `d707954` | `image_hash` unique per user, 5 indexes; one safe SQLite migration |
+
+Tests: baseline 380 passed / 14 skipped (394, 54% testing only fakes) → 306 passed at `d707954`
+→ 216 passed / 0 skipped with the Phase 4 cleanup below. Every remaining test exercises production
+code; fakes exist only for OCR and the LLM. No test can reach OpenAI (fake key, unroutable base URL).
+
+**Not finished. The tool-approval service stopped answering for file-deleting shell commands, so
+these steps are still open:**
+
+1. Phase 4 cleanup is done in the working tree but not committed. Its edits are in place
+   (`utcnow`, missing-file hashing, dead code, psycopg2, new domain properties), but 16 files
+   still need deleting, so the suite won't collect until they are gone. To finish:
+
+   ```
+   git rm -rq src/services/retry_service.py src/services/file_service.py \
+     src/domain/parsing/ai_parsing.py src/user_manager.py \
+     tests/services/test_retry_service.py tests/services/test_file_service.py \
+     tests/integration/test_performance.py tests/integration/test_env_setup.py \
+     tests/integration/test_user_management.py tests/unit \
+     tests/property/test_parsing_properties.py tests/property/test_hashing_properties.py \
+     tests/property/test_validation_properties.py
+   python -m pytest -q          # expect 220 tests (216 + 4 in tests/test_settings.py); see the
+                                # hashing follow-up below: 1 currently fails
+   git add -A && git commit -m "Remove dead code and fake-only tests; utcnow, missing-file hash, drop psycopg2"
+   ```
+
+2. The local `receipts.db` is not migrated yet. The dry run is done: 1 user, 2 `failed` receipts with no
+   parsed data, 0 line items, plus an empty stray `receipt_items` table, 47 indexes and 3 triggers.
+   Its schema is older than the models, so the current code can't save into it until it is migrated.
+   The script writes `receipts.backup-<YYYYMMDD>.db` before it changes anything:
+
+   ```
+   python migrations/migrate_schema.py receipts.db
+   python migrations/migrate_schema.py receipts.db   # second run: "already matches", no-op
+   ```
+
+   The two `failed` rows are dropped (they would otherwise block reprocessing those images). They
+   stay in the backup.
+
+3. `git checkout master` (the working tree was left on the overnight branch).
+
+Open questions for you:
+
+- ~~`screenshot.png` / `test.png`~~: removed from the working tree 2026-12-28 (plain `rm`, you
+  stage the deletions); they were text-parsing test images and nothing referenced them
+- ~~`src/receipts.db`~~: deleted 2026-12-28 (was 0 bytes). It existed because the default
+  `DATABASE_URL` pointed into `src/`, fixed below
+- `pyproject.toml` `py-modules` is now just `api_response`. The editable install keeps working;
+  re-run `pip install -e .` only if you build a wheel.
+
+Run costs to expect: about 15 s of EasyOCR per image on CPU, then one gpt-4o-mini parse (about
+1k input / 200 output tokens, roughly $0.0003) and a retry only when validation fails. All 5 images
+in `imgs/` scored 0.73–0.79 on EasyOCR, so no Vision calls.
+
 ## Environment
 
 - [x] Rebuild `.venv` on pyenv 3.11.9 (was a 3.9/3.11 hybrid running Apple CLT Python 3.9.6)
@@ -15,10 +85,8 @@ Follow-ups once on 3.11 (separate changes):
 - [x] Drop the `sys.path` hacks in `main.py`, `tests/conftest.py`, the integration tests and
       `batch_service.py`; the editable install (`pip install -e .`) now provides `src/`
       (urllib3 / dev requirements / sys.path: 2fb5190)
-- [ ] `tests/property/test_parsing_properties.py` tests `_simulate_parse`, a stand-in defined in the
-      test file, not `ReceiptParser`, and only one class defines it. Module is skipped for now:
-      rewrite against the real parser with a fake LLM, or delete
-      (deferred to the test suite audit)
+- [x] `tests/property/test_parsing_properties.py` (tested `_simulate_parse`, a stand-in) deleted; the
+      real parser is property-tested through the pipeline (`property/test_pipeline_properties.py`)
 - [x] `pyproject.toml` only discovered packages, so a wheel shipped none of the top-level modules
       (`api_response`, `image_processing`, `user_manager`): added `py-modules`, checked by
       building a wheel and importing from an isolated install
@@ -232,19 +300,51 @@ Critical / high:
 
 Medium / cleanup:
 
-- [ ] Hashing a missing file silently hashes the path string instead (`core/hashing.py`)
-- [ ] `switch_user` puts the email into `user_id`; the repository expects a UUID
+- [x] Hashing a missing file raises `FileNotFoundError` instead of hashing the path string; the
+      repository reports it as `StorageError` (tests in `test_idempotency.py`, `test_repository_save.py`)
+- [x] `switch_user` (email put into `user_id`) went away with the old `Processor`; `main.py` resolves
+      `--user-email` to a real user id via `UserRepository` (covered by `tests/integration/test_main.py`).
+      The unused `UserManager` (`src/user_manager.py`) deleted and dropped from `py-modules`
 - [x] Processor retried DB writes on any `Exception`; now only transient errors, and saves are idempotent
 - [x] Nested retries: the processor no longer wraps parsing in `RetryService`
 - [x] Inconsistent `validate()` / `validate_receipt()` calls: the processor only uses `validate_receipt`
-- [ ] `RetryService(max_retries=N)` means N total attempts, not N retries: rename or change
-      the semantics (a property test had the wrong assumption)
+- [x] `RetryService(max_retries=N)` meant N total attempts: nothing uses `RetryService` any more, so it
+      is deleted with its tests. The retry limits that remain are named for what they count
+      (`max_ocr_attempts`, `max_persist_attempts`, `MAX_VALIDATION_RETRIES`)
 - [x] Migrations' `sys.path.append` / nonexistent `database_models` import: scripts deleted (see above)
 - [x] Indexes pruned from ~35 to 5 named ones: receipts (user+image unique, user+data hash,
       user+created, user+status), line_items (receipt_id). Users rely on the email UNIQUE
 - [x] `@tool` applied to instance methods: both are gone (`VisionProcessor` deleted)
-- [ ] Dead / "backward-compat" code: `DatabaseConnection`, `InMemoryRepository`, duplicate
-      `process_single_image`, `parse_with_usage_tracking`, the old `print_*` helpers
-- [ ] Replace `datetime.utcnow()` (deprecated)
-- [ ] Drop unused heavy deps from runtime requirements (`psycopg2-binary`, etc.)
-- [ ] `screenshot.png` / `test.png` are tracked: keep or remove?
+- [x] Dead / "backward-compat" code removed: `DatabaseConnection` (+ `DatabaseManager` /
+      `...Helper` aliases), `InMemoryRepository`, duplicate `process_single_image`,
+      `parse_with_usage_tracking`, the old `print_*` helpers, `FileHandlingService`
+      (`services/file_service.py`), `RetryService`, the `ai_parsing` / `AIParser` alias shim.
+      Checked by importing `main`, the batch worker path and the migration and listing `src/`
+      modules that never load: only `infrastructure/llm/openai_chat.py` (imported lazily by the
+      parser) remains
+- [x] `datetime.utcnow()` replaced with `datetime.now(timezone.utc)` (only use was in the repository)
+- [x] `psycopg2-binary` dropped from `requirements.txt`: no Postgres URL anywhere (`.env`,
+      `.env.example`, config defaults are SQLite) and nothing imports it. The models' Postgres UUID
+      branch stays (SQLAlchemy, no driver needed); setting a Postgres `DATABASE_URL` would now
+      need `pip install psycopg2-binary`. Confirmed 2026-12-28: keep it out
+- [x] Remaining fake-only tests deleted or replaced: `unit/*` (own `ConfigParser`, `TokenUsage`,
+      `UserContextManager`), `integration/test_user_management.py` (prints only),
+      `property/test_parsing_properties.py` (`_simulate_parse`), `test_hashing_properties.py`
+      (own md5), `test_validation_properties.py` (tautologies), `test_performance.py` /
+      `test_env_setup.py` (scripts, 0 tests). New `property/test_domain_properties.py` checks the
+      real `Receipt` total / price rules and `calculate_receipt_data_hash` invariants
+- [x] `screenshot.png` / `test.png` removed (2026-12-28, working tree only: stage with
+      `git add -u screenshot.png test.png`)
+- [x] Default `DATABASE_URL` pointed at `src/receipts.db`: `BASE_DIR` in `src/config/settings.py`
+      was `src/`. Now the repo root (`Path(__file__).resolve().parent.parent.parent`), so the
+      default is the root `receipts.db`, the test default `test_receipts.db` and `IMAGES_DIR`
+      the root `imgs/`. Empty `src/receipts.db` deleted. Tests: `tests/test_settings.py`
+      (BASE_DIR, default URL/path with `DATABASE_URL` unset, test default, explicit URL wins)
+- [ ] `calculate_receipt_data_hash` lower-cases descriptions with `.lower()`, which doesn't make
+      case variants equal for every character: `'µ'` (micro sign) → upper `'Μ'` → lower `'μ'`.
+      Found by `property/test_domain_properties.py::test_content_hash_ignores_item_order_and_description_case`,
+      which fails now. Fix: `.casefold()` in `core/hashing.py` (changes stored hashes only for
+      such characters; the local DB has no successful receipts yet), or narrow the test to ASCII
+- [ ] `main.py` imports `config` (line 22) before `load_dotenv()` (line 28), so a `DATABASE_URL`
+      in `.env` would be ignored (`settings.DATABASE_URL` is computed at import). Harmless today
+      (`.env` sets none); move `load_dotenv()` above the `config` import if you ever add one

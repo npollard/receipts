@@ -3,12 +3,11 @@
 import json
 import logging
 import os
-from datetime import datetime, date
+from datetime import datetime, date, timezone
 from decimal import Decimal
 from typing import Optional, Dict, Any, List, Union, Tuple
 from uuid import UUID
 
-from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 
 from config import DATABASE_URL
@@ -48,50 +47,6 @@ def handle_uuid_for_db(uuid_value: UUID) -> Union[str, UUID]:
             return str(uuid_value)
         return uuid_value
     return uuid_value
-
-
-class DatabaseConnection:
-    """Centralized database connection management
-
-    DEPRECATED: Use session.get_session() context manager directly.
-    This class is kept for backward compatibility.
-    """
-
-    def __init__(self, database_url: Optional[str] = None):
-        """Initialize - url parameter ignored, uses global session"""
-        self.database_url = database_url or DATABASE_URL
-
-    def get_session(self) -> Session:
-        """DEPRECATED: Use session.get_session() context manager"""
-        raise DeprecationWarning("Use session.get_session() context manager instead")
-
-    def create_tables(self):
-        """Create all database tables"""
-        from .session import create_tables_for_url
-        create_tables_for_url(self.database_url)
-
-    def close(self):
-        """Close database connections"""
-        from .session import close_all_sessions
-        close_all_sessions()
-
-    @property
-    def database_path(self) -> Optional[str]:
-        """Get database file path for SQLite"""
-        if self.database_url.startswith("sqlite"):
-            from config import DATABASE_PATH
-            return str(DATABASE_PATH)
-        return None
-
-    @property
-    def session_scope(self):
-        """DEPRECATED: Use session.get_session() context manager"""
-        return get_session
-
-    @property
-    def transaction_scope(self):
-        """DEPRECATED: Use session.get_session() context manager"""
-        return get_session
 
 
 # Rows that count as saved. Older versions also stored "failed" / "pending" rows; those
@@ -180,7 +135,7 @@ class ReceiptRepository:
                 session.flush()
 
             content = receipt_dict if receipt_dict is not None else (raw_data or {})
-            now = datetime.utcnow()
+            now = datetime.now(timezone.utc)
             row = {
                 'user_id': self._user_id_for_db,
                 'image_path': image_path,

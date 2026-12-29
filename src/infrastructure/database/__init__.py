@@ -10,10 +10,6 @@ from .models import (
 )
 
 from .repository import (
-    DatabaseConnection,
-    DatabaseConnection as DatabaseManager,  # Backward compatibility
-    DatabaseConnection as DatabaseTransactionHelper,  # Backward compatibility
-    DatabaseConnection as DatabaseQueryHelper,  # Backward compatibility
     ReceiptRepository,
     handle_uuid_for_db,
 )
@@ -48,13 +44,9 @@ __all__ = [
     'User',
     'Receipt',
     'ReceiptItem',
-    'DatabaseManager',
     'parse_receipt_date',
     'extract_merchant_name',
     # Repository
-    'DatabaseConnection',
-    'DatabaseTransactionHelper',
-    'DatabaseQueryHelper',
     'ReceiptRepository',
     'UserRepository',
     'handle_uuid_for_db',

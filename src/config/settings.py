@@ -4,8 +4,8 @@ import os
 from pathlib import Path
 from typing import Optional
 
-# Base directory
-BASE_DIR = Path(__file__).parent.parent
+# Repository root (src/config/settings.py -> repo root): holds receipts.db and imgs/
+BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
 # Environment detection
 ENVIRONMENT = os.getenv("ENVIRONMENT", "development").lower()

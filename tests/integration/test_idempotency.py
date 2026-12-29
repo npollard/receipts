@@ -1,4 +1,4 @@
-"""Receipt content hashing (duplicate lookups are tested in test_repository_save.py)."""
+"""Image and receipt content hashing (duplicate lookups are tested in test_repository_save.py)."""
 
 from core.hashing import calculate_receipt_data_hash
 
@@ -29,3 +29,23 @@ def test_receipt_data_hash_ignores_key_order_case_and_item_order():
 
     assert calculate_receipt_data_hash(RECEIPT_DATA) == calculate_receipt_data_hash(reordered)
     assert calculate_receipt_data_hash(RECEIPT_DATA) != calculate_receipt_data_hash(different)
+
+
+def test_image_hash_is_the_file_content_hash(tmp_path):
+    import hashlib
+
+    from core.hashing import calculate_image_hash
+
+    image = tmp_path / "r.jpg"
+    image.write_bytes(b"pixels")
+
+    assert calculate_image_hash(str(image)) == hashlib.sha256(b"pixels").hexdigest()
+
+
+def test_hashing_a_missing_file_raises(tmp_path):
+    import pytest
+
+    from core.hashing import calculate_image_hash
+
+    with pytest.raises(FileNotFoundError):
+        calculate_image_hash(str(tmp_path / "missing.jpg"))

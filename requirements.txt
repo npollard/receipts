@@ -4,7 +4,6 @@ langchain-core==0.3.78
 python-dotenv==1.0.1
 pydantic==2.10.6
 sqlalchemy==2.0.39
-psycopg2-binary==2.9.10
 easyocr==1.7.2
 torch==2.6.0
 numpy==1.26.4

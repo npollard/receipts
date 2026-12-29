@@ -25,7 +25,6 @@ from config import get_runtime_config, RuntimeConfig
 # Reduce logging noise - set specific loggers to WARNING level
 logging.getLogger('services.ocr_service').setLevel(logging.WARNING)
 logging.getLogger('domain.validation.validation_service').setLevel(logging.WARNING)
-logging.getLogger('services.retry_service').setLevel(logging.WARNING)
 
 logger = get_batch_logger(__name__)
 
