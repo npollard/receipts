@@ -124,7 +124,7 @@ def score_receipt(label: Dict[str, Any], prediction: Dict[str, Any]) -> Dict[str
     wrong = total_correct is False or (f1 is not None and f1 < 1.0)
     return {
         "outcome": outcome,
-        "has_discount": bool(label.get("has_discount")),
+        "has_savings": bool(label.get("has_savings")),
         "labeled_total": label_total is not None,
         "labeled_items": bool(label_prices),
         "labeled_merchant": bool(label.get("merchant")),
@@ -219,9 +219,9 @@ def _summary(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def aggregate(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Overall summary, plus the same summary split by has_discount."""
+    """Overall summary, plus the same summary split by has_savings."""
     return {
         "overall": _summary(rows),
-        "with_discount": _summary([row for row in rows if row["has_discount"]]),
-        "without_discount": _summary([row for row in rows if not row["has_discount"]]),
+        "with_savings": _summary([row for row in rows if row["has_savings"]]),
+        "without_savings": _summary([row for row in rows if not row["has_savings"]]),
     }

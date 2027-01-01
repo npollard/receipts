@@ -1,3 +1,4 @@
 -r requirements.txt
 pytest==8.3.5
 hypothesis==6.170.32
+openai==2.54.0

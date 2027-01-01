@@ -193,23 +193,99 @@ Phase 1: evaluation
     This settles the coupon question as a pipeline gap, not only a label convention
   - Several partials have totals or prices off by a large factor (misread digits or decimal
     points), and some long receipts come back with far fewer items than the total implies
-- [ ] Downscale model-bound JPEGs to a 2048 px long side: OpenAI shrinks to that anyway, so
-      no accuracy change, but full-size 24–48 MP phone photos make multi-MB uploads (20 MB
-      limit per image). EasyOCR input size is a separate, eval-driven question
-- [ ] Photos into `eval/data/private/images/`
+- [x] Model-bound images downscaled to a 2048 px long side (2026-12-30). EasyOCR input size is
+      a separate, eval-driven question
+- [x] Photos into `eval/data/private/images/` (24, copied from `imgs/`)
+- [ ] Drafting (2026-12-29): 19 of 24 drafted; 5 failed with JSONDecodeError. The script logs
+      only the exception type, so the cause is unknown. Likely candidates: the output ran into
+      the token limit (a known strict-schema failure where the model repeats whitespace until
+      it hits max tokens, which would also make those calls expensive), or an empty or refused
+      reply. Fixed (CLI, 2026-12-30, uncommitted; 389 tests): failure kind, finish_reason and
+      token counts logged, max_tokens 4096, one retry, raw failed replies in
+      `eval/data/private/debug/` (local only), run token totals and cost. Images sent to OpenAI
+      are capped at 2048 px long side (EasyOCR still full size)
+  - Re-run (2026-12-30): 1 more drafted; the other 4 hit the 4096-token cap on both attempts
+    (finish_reason=length), so 20 of 24 have drafts. The run cost $0.35, mostly those 8
+    capped replies. At temperature 0 the retry repeats the same loop, so retrying a "length"
+    failure is wasted money: stop retrying that kind, or retry with other settings
+  - Cause (checked 2026-12-30): a repetition loop, not whitespace. The receipts have runs of
+    identical lines (e.g. a deposit line per can); the model loses its place and repeats the
+    same item until the cap. Labeled by hand. Fixed (2027-01-01, uncommitted): a "length"
+    failure now retries at temperature 0.7; other kinds at 0
+  - Pipeline hazard to watch in the eval: receipts with many identical lines may trip the
+    parser's own LLM (repeats or dropped duplicates)
+- [x] Label rule for discounts (2027-01-01): an item's price is what was paid for that
+      line, after savings printed against it (Safeway "You Pay"; Fred Meyer's printed price,
+      its savings lines aren't items; a Costco coupon line "/ <item#> 3.00-" is folded into
+      the item it names). `order_credit` (was `discount`) only for money off tied to no item
+      (an order-level coupon, a bottle refund), positive; usually null. `has_savings` (was
+      `has_discount`) true when any savings are shown (it drives the with/without-savings
+      split, since those receipts are harder even when the net price is printed). Renamed
+      because one word named two concepts. Every label then balances: items − order_credit +
+      tax + tip = total. "The savings rule" in eval/README.md and the draft prompt;
+      `python -m eval.check_labels` checks the balance and flags a missing total, a mismatched
+      "image" field, negative item prices, a missing image and old field names (CLI,
+      uncommitted; 413 tests). A refund receipt has a negative total and the refund in
+      `order_credit`, so negative item prices stay a flag
+  - [x] Private labels renamed to the new fields and balance-checked against the photos
+        (2027-01-01): 23 labels, all verified, all balance. Fixes beyond the user's pass:
+        already-applied savings removed from `order_credit` (5), missing or misread lines
+        (3), a refund double-counted as an item and a credit (1), wrong years or days (4),
+        and Fred Meyer weight/quantity lines shifted onto the wrong item (2). Gotcha: Fred
+        Meyer prints an item's weight or "2 @ 5/5.00" line *above* the item. IMG_8560 is a
+        second photo of IMG_8561's receipt: drop it from the set (23 receipts). CORD
+        labels already downloaded still use the old names (they load; a re-download
+        rewrites them with a positive credit)
+  - Workflow: "verified": true means a correction pass against paper, not a balance check;
+    the balance check is `check_labels` (or Claude), run after the pass
+  - The user found most gpt-4o drafts badly wrong (2027-01-01). So drafting saves little
+    effort, and gpt-4o reading the image directly is no reliable accuracy ceiling to
+    compare the pipeline against
+  - Labels verified before the rule (IMG_5416–IMG_8562) need a pass for it, especially
+    Costco coupon lines and `discount` holding savings already in the item prices
 - [ ] Draft (`python -m eval.draft_labels`), verify every label against paper, then
       `python -m eval.run_eval --dataset private --limit 50`
+- [x] Private baseline (2027-01-01, 23 verified, balanced labels; results
+      20270101T210458Z.json): success 22%, partial 61%, failure 17%, false success 9% (2),
+      total correct 57%, mean price F1 0.56, date correct 73% (16/22), merchant 0% (not
+      extracted). $0.0005 and 12.4 s mean per receipt; 0 Vision calls; retries 12 RAG,
+      4 self-correction. With savings vs without: F1 0.58 vs 0.54, so savings aren't the
+      main problem
+  - Failures (4): IMG_8556, 8557, 8558, 8561: the same empty parses as before (OCR quality
+    above the 0.25 Vision gate, no retry on an empty parse)
+  - False successes (2): IMG_8572, 8573 pass validation with the wrong total. Worse than a
+    failure: the app would store them as good
+  - Partials (14) mostly get the total but miss items: long receipts (8563, 8566, 8570) take
+    ~28 s with F1 0.45–0.78; IMG_8569 (many identical $1.00 lines) F1 0.26, the predicted
+    repeated-line hazard; IMG_8565 (refund, negative total) can't pass yet
+  - Next: the same 23 with Vision OCR forced for every receipt, vs today's EasyOCR
+- [x] First private baseline, superseded by the one above (11 receipts, labels before the rule):
+      success 27%, partial 36%, failure 36%, false success 9% (1), total correct 55%, mean
+      price F1 0.50, date correct 60% (6/10), merchant 0% (not extracted). $0.0003 and 8.7 s
+      mean per receipt; 0 Vision calls; retries: 4 RAG, 1 self-correction
+  - The 4 failures (IMG_8556, 8557, 8558, 8561) are all empty parses (F1 0), the same ones as
+    in the smoke test: OCR quality above the 0.25 Vision gate and no retry. They are the
+    biggest bucket, and probably account for all 4 date misses
+  - 3 partials have the right total but item F1 0.52–0.88; 1 false success (F1 0.86). Part of
+    that may be label noise: these labels predate the discount rule
+  - Too small to trust yet: finish labels, apply the discount rule, then re-run
+  - Label audit by hand (2027-01-01, items − discount + tax + tip vs total): of the 11
+    verified, 3 have errors that distort the baseline. The one "false success" (IMG_6367) is
+    a label missing a repeated line, so the pipeline was right. IMG_8559 is missing a
+    deposit line. IMG_8561.json holds IMG_8560's receipt (its "image" field says so). 5
+    verified labels still put already-applied savings in `discount`. Of the unverified
+    drafts, 8 of 10 don't balance (missing or extra lines, repeated-line counts, promo
+    lines as items). `check_labels` now does this check
+  - Phase 2 first experiment: the same set with Vision OCR forced for every receipt
+    (~$0.004 each) vs EasyOCR, and "empty parse → Vision fallback"
 - [ ] Questions for the first private results:
-  - Coupon/discount lines: labels keep them out of items (in `discount`), but the pipeline
-    makes items sum to the total, so it may list them as negative items; that would lower
-    price F1 and flag false successes on correct answers. Decide which convention is "right"
-  - Tax lines as items, same question
+  - Coupon lines: settled for labels by the discount rule (folded into their item). Whether
+    the pipeline folds them too is for Phase 2
+  - Tax lines as items: does the pipeline list them as items?
   - Does the pipeline's date come out ISO? A non-ISO date scores as wrong
   - Merchant scores 0 until the parser extracts one (its schema is date, items, total):
     a pipeline gap for Phase 2
-- [ ] Small follow-ups: `openai` is imported directly by `eval/draft_labels.py` but only
-      installed via langchain-openai (pin it in requirements-dev.txt); `.gif` is accepted by
-      `draft_labels` but not by `run_eval`
+- [x] `openai` pinned in requirements-dev.txt (2.54.0)
 
 Phase 2: compare pipelines, with numbers
 

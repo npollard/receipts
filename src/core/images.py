@@ -8,8 +8,10 @@ Every consumer (EasyOCR, the Vision OCR call, eval/draft_labels.py) goes through
   read upright. Pillow does not do this by itself.
 - The result is RGB (alpha, palette and grayscale images are converted).
 
-Model calls get the decoded image re-encoded as JPEG (quality 90, original size), so a
-HEIC or PNG goes out as `image/jpeg`. Duplicate detection does not use any of this: it
+Model calls get the decoded image re-encoded as JPEG (quality 90), so a HEIC or PNG goes
+out as `image/jpeg`, scaled down so its long side is at most 2048 px (OpenAI scales to that
+anyway; it keeps 24-48 MP phone photos from making huge uploads). EasyOCR gets the full-size
+image. Duplicate detection does not use any of this: it
 hashes the original file's bytes (core.hashing.calculate_image_hash).
 
 PIL and numpy are imported inside the functions, so discovering files never loads them.
@@ -26,6 +28,7 @@ from core.exceptions import ImageProcessingError
 SUPPORTED_IMAGE_SUFFIXES: Tuple[str, ...] = (".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif")
 HEIF_SUFFIXES = (".heic", ".heif")
 JPEG_QUALITY = 90
+MAX_UPLOAD_SIDE = 2048  # long side of images sent to OpenAI
 
 PathLike = Union[str, Path]
 
@@ -96,6 +99,18 @@ def to_array(image):
     return np.array(image.convert("RGB"))
 
 
+def fit_for_upload(image, max_side: int = MAX_UPLOAD_SIDE):
+    """The image scaled down (aspect kept) so its long side is at most max_side; smaller ones as is."""
+    from PIL import Image
+
+    width, height = image.size
+    if max(width, height) <= max_side:
+        return image
+    scale = max_side / max(width, height)
+    size = (max(1, round(width * scale)), max(1, round(height * scale)))
+    return image.resize(size, Image.Resampling.LANCZOS)
+
+
 def to_jpeg_bytes(image, quality: int = JPEG_QUALITY) -> bytes:
     """The image as JPEG bytes, at its original size."""
     buffer = io.BytesIO()
@@ -103,11 +118,12 @@ def to_jpeg_bytes(image, quality: int = JPEG_QUALITY) -> bytes:
     return buffer.getvalue()
 
 
-def to_data_url(image, quality: int = JPEG_QUALITY) -> str:
-    """`data:image/jpeg;base64,...` for an OpenAI image_url."""
-    return "data:image/jpeg;base64," + base64.b64encode(to_jpeg_bytes(image, quality)).decode("ascii")
+def to_data_url(image, quality: int = JPEG_QUALITY, max_side: int = MAX_UPLOAD_SIDE) -> str:
+    """`data:image/jpeg;base64,...` for an OpenAI image_url, long side at most max_side."""
+    jpeg = to_jpeg_bytes(fit_for_upload(image, max_side), quality)
+    return "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
 
 
-def image_data_url(path: PathLike, quality: int = JPEG_QUALITY) -> str:
-    """Decode an image file (see load_image) and return it as a JPEG data URL."""
-    return to_data_url(load_image(path), quality)
+def image_data_url(path: PathLike, quality: int = JPEG_QUALITY, max_side: int = MAX_UPLOAD_SIDE) -> str:
+    """Decode an image file (see load_image) and return it as a JPEG data URL for upload."""
+    return to_data_url(load_image(path), quality, max_side)

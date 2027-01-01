@@ -195,7 +195,7 @@ COST_COLUMNS = [
     ("mean $", "mean_cost", "usd"), ("median $", "median_cost", "usd"),
     ("mean s", "mean_seconds", "s"), ("median s", "median_seconds", "s"),
 ]
-GROUPS = (("overall", "overall"), ("with discount", "with_discount"), ("without discount", "without_discount"))
+GROUPS = (("overall", "overall"), ("with savings", "with_savings"), ("without savings", "without_savings"))
 
 
 def _table(summary: Dict[str, Any], columns) -> List[str]:

@@ -34,16 +34,46 @@ Two datasets:
    Each draft goes to `eval/data/private/labels/<same name>.json` with `"verified": false`.
    gpt-4o reads the image directly (not through the pipeline), decoded the same way as the
    pipeline's input (upright, sent as JPEG). Existing label files are
-   never overwritten. Options: `--limit N`, `--yes`, `--model`.
+   never overwritten, so a re-run sends only images still without a label. Options: `--limit N`,
+   `--yes`, `--model`. A failed reply is retried once (a reply cut off at the token limit at temperature 0.7,
+   since at 0 it repeats the same loop; anything else at 0) and reported by kind only; its raw text goes
+   to `eval/data/private/debug/<name>.txt` (local only, like the labels). The run ends with its
+   token totals and cost.
 3. Verify each label **against the paper receipt, not the draft**: merchant, date
-   (`yyyy-mm-dd`), every item (name, quantity, line price), subtotal, discount, tax, tip and
-   total. Amounts are plain decimals (`"12.34"`). Use `null` for anything not printed.
+   (`yyyy-mm-dd`), every item (name, quantity, line price), subtotal, order_credit, tax, tip and
+   total. Amounts are plain decimals (`"12.34"`). Use `null` for anything not printed. Follow
+   the savings rule below.
 4. Set `"verified": true`. Only verified labels are scored; the eval prints how many it
    skipped.
+5. Run `python -m eval.check_labels` after editing labels (free: no API calls, no `.env`). Fix
+   every verified label it flags, or confirm the paper really doesn't add up. It prints one
+   line per label (`ok`, `off by +X.XX` where positive means the items come to more than the
+   total, or `problem`) with flags for a missing total, an `"image"` field naming another file,
+   a negative item price, a missing image, or old field names (`discount` / `has_discount`,
+   see below); then images with no label and a summary. It exits
+   with 1 if any verified label is off or has a problem. It prints ids and amounts only.
+
+### The savings rule
+
+- An item's price is what was paid for that line, after any savings printed against it. If a
+  receipt prints "Price" and "You Pay" columns (Safeway does), use "You Pay". A coupon line
+  that names the item number it applies to (Costco prints lines like
+  `<coupon no.> / <item no.>  2.00-`) is folded into that item (8.49 becomes 6.49) and is not
+  listed as an item. Store savings lines ("FM SAVINGS", "DG PROMOTION", "less promo") are not
+  items.
+- `order_credit` is only for money taken off the whole order that is in no item's price (an
+  order-level coupon, a bottle refund), as a positive amount. Usually `null`.
+- `has_savings` is true when the receipt shows any savings at all, even ones already in the
+  item prices. It drives the with/without savings split in the eval tables.
+- Bottle deposits and bag fees are items. A line printed several times is listed once per time.
+- So every label balances: sum(item prices) − order_credit + tax + tip = total (`null` counts as 0).
+  A refund receipt (the store paid out) has a negative total.
 
 Label fields: `merchant`, `date`, `items` (`name`, `quantity`, `price`), `subtotal`,
-`discount`, `tax`, `tip`, `total`, `currency` (`"USD"`), `has_discount`, `verified`. A field
-left `null` isn't scored (a gap in the label, not a pipeline error).
+`order_credit`, `tax`, `tip`, `total`, `currency` (`"USD"`), `has_savings`, `verified`. A field
+left `null` isn't scored (a gap in the label, not a pipeline error). Labels from before the
+rename still use `discount` (now `order_credit`) and `has_discount` (now `has_savings`): they
+still load (a new name wins if both are present), but `check_labels` flags them until renamed.
 
 ## Running
 
@@ -57,7 +87,7 @@ python -m eval.run_eval --dataset private --limit 20
 ```
 
 Each run prints a rough cost first, then writes `eval/results/<UTC timestamp>.json` and a
-summary table (overall, with discount, without discount).
+summary table (overall, with savings, without savings).
 
 ## Metrics
 

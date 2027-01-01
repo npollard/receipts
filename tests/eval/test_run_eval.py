@@ -20,11 +20,11 @@ def item(name, price):
     return {"name": name, "quantity": Decimal(1), "price": Decimal(price)}
 
 
-def write_receipt(folder, stem, items, total, has_discount=False):
+def write_receipt(folder, stem, items, total, has_savings=False):
     (folder / f"{stem}.jpg").write_bytes(f"invented image {stem}".encode())
     write_label(folder / f"{stem}.json", {
-        "items": items, "subtotal": None, "discount": Decimal(-1000) if has_discount else None, "tax": None,
-        "total": Decimal(total), "currency": "IDR", "has_discount": has_discount,
+        "items": items, "subtotal": None, "order_credit": Decimal(1000) if has_savings else None, "tax": None,
+        "total": Decimal(total), "currency": "IDR", "has_savings": has_savings,
     })
 
 
@@ -38,7 +38,7 @@ def dataset(tmp_path):
     folder = tmp_path / "cord" / "test"
     folder.mkdir(parents=True)
     write_receipt(folder, "test-0000", [item("ICED TEA", 15000), item("FRIED RICE", 25000)], 40000)
-    write_receipt(folder, "test-0001", [item("NOODLES", 18000)], 18000, has_discount=True)
+    write_receipt(folder, "test-0001", [item("NOODLES", 18000)], 18000, has_savings=True)
     write_receipt(folder, "test-0002", [item("COFFEE", 22000)], 22000)
     (folder / "orphan.json").write_text("{}")   # a label without an image is skipped
     return tmp_path / "cord"
@@ -79,7 +79,7 @@ def test_run_eval_end_to_end(tmp_path, dataset):
     assert first["ocr_methods"] == ["easyocr"] and first["estimated_cost"] > 0
 
     assert second["outcome"] == "success" and second["total_x1000"] and second["false_success"]
-    assert second["has_discount"] is True
+    assert second["has_savings"] is True
 
     assert crashed["outcome"] == "failure"
     assert crashed["error"] == "RuntimeError: invented crash"
@@ -87,13 +87,13 @@ def test_run_eval_end_to_end(tmp_path, dataset):
     overall = results["aggregate"]["overall"]
     assert overall["receipts"] == 3 and overall["outcomes"] == {"success": 2, "failure": 1}
     assert overall["false_success_rate"] == pytest.approx(1 / 3)
-    assert results["aggregate"]["with_discount"]["receipts"] == 1
+    assert results["aggregate"]["with_savings"]["receipts"] == 1
     assert results["meta"]["split"] == "test" and results["meta"]["receipts"] == 3
     assert results["receipts"][0]["label"]["total"] == "40000"
 
     text = "\n".join(output)
     assert "Evaluating 3 receipts" in text and "Rough cost: about $0.0009" in text
-    assert "overall" in text and "with discount" in text and "without discount" in text
+    assert "overall" in text and "with savings" in text and "without savings" in text
     assert harness.ocr.vision_calls == []
 
 
@@ -183,8 +183,8 @@ def write_private(folder, stem, verified):
         "merchant": "Maple Corner Bakery", "date": "2026-03-14",
         "items": [{"name": "Sourdough Loaf", "quantity": "1", "price": "6.50"},
                   {"name": "Oat Latte", "quantity": "1", "price": "9.00"}],
-        "subtotal": "15.50", "discount": None, "tax": None, "tip": None, "total": "15.50",
-        "has_discount": False, "verified": verified}))
+        "subtotal": "15.50", "order_credit": None, "tax": None, "tip": None, "total": "15.50",
+        "has_savings": False, "verified": verified}))
 
 
 def test_run_eval_private_scores_verified_labels_only(tmp_path):
@@ -225,7 +225,7 @@ def test_summary_table_and_lines_hold_no_receipt_contents():
 
     gold = {"items": [{"name": "Sourdough Loaf", "quantity": None, "price": Decimal("6.50")}],
             "total": Decimal("15.50"), "merchant": "Maple Corner Bakery", "date": "2026-03-14",
-            "has_discount": False}
+            "has_savings": False}
     guess = {"outcome": "partial", "total": Decimal("9.00"), "merchant": "Maple Corner",
              "date": "2026-03-14", "items": [{"name": "Oat Latte", "price": Decimal("9.00")}],
              "error": "Total 9.00 does not match sum of items 6.50"}
@@ -279,3 +279,15 @@ def test_private_set_finds_heic_photos_in_any_case(tmp_path):
 
     assert [(image.name, label.name) for image, label in pairs] == [("r1.HEIC", "r1.json"), ("r2.JPG", "r2.json")]
     assert unverified == 0
+
+
+def test_tables_split_by_savings():
+    from eval.metrics import aggregate, score_receipt
+
+    rows = [score_receipt({"items": [], "total": Decimal(1), "has_savings": flag}, {"outcome": "failure"})
+            for flag in (True, False, False)]
+    summary = aggregate(rows)
+
+    text = run_eval.summary_table(summary)
+    assert summary["with_savings"]["receipts"] == 1 and summary["without_savings"]["receipts"] == 2
+    assert "with savings" in text and "without savings" in text and "discount" not in text

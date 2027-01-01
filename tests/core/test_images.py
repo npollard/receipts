@@ -159,3 +159,37 @@ def test_easyocr_input_is_the_decoded_upright_image(tmp_path):
     bad.write_bytes(b"nope")
     with pytest.raises(ImageProcessingError):
         service._preprocess_image(str(bad))
+
+
+def test_uploads_are_capped_at_2048_but_easyocr_gets_the_full_size(tmp_path):
+    from core.images import fit_for_upload
+    from services.ocr_service import OCRService
+
+    large = tmp_path / "large.jpg"
+    Image.new("RGB", (4000, 3000), "white").save(large, format="JPEG")
+    small = Image.new("RGB", (1000, 800), "white")
+
+    sent = Image.open(io.BytesIO(base64.b64decode(image_data_url(large).split(",", 1)[1])))
+    assert sent.size == (2048, 1536)
+    assert fit_for_upload(small) is small
+    assert fit_for_upload(Image.new("RGB", (2048, 100))).size == (2048, 100)
+    assert OCRService()._preprocess_image(str(large))["image_array"].shape == (3000, 4000, 3)
+
+
+def test_vision_ocr_sends_large_images_at_2048(tmp_path):
+    from types import SimpleNamespace
+    from services.ocr_service import OCRService
+
+    large = tmp_path / "large.png"
+    Image.new("RGB", (4000, 3000), "white").save(large, format="PNG")
+    service, sent = OCRService(), []
+
+    class LLM:
+        def invoke(self, messages):
+            sent.append(messages[0].content[1]["image_url"]["url"])
+            return SimpleNamespace(content="text")
+
+    service.vision_llm = LLM()
+    service._extract_vision_text(str(large))
+
+    assert Image.open(io.BytesIO(base64.b64decode(sent[0].split(",", 1)[1]))).size == (2048, 1536)

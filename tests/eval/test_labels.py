@@ -61,8 +61,8 @@ def test_convert_list_menu_with_totals():
     assert label == {
         "items": [{"name": "ICED TEA", "quantity": Decimal(2), "price": Decimal(30000)},
                   {"name": "FRIED RICE", "quantity": Decimal(1), "price": Decimal(45000)}],
-        "subtotal": Decimal(75000), "discount": None, "tax": Decimal(7500), "tip": None, "total": Decimal(82500),
-        "currency": "IDR", "has_discount": False, "merchant": None, "date": None, "verified": None,
+        "subtotal": Decimal(75000), "order_credit": None, "tax": Decimal(7500), "tip": None, "total": Decimal(82500),
+        "currency": "IDR", "has_savings": False, "merchant": None, "date": None, "verified": None,
     }
 
 
@@ -74,16 +74,16 @@ def test_single_item_menu_is_a_dict():
     assert label["total"] == Decimal(28000)
 
 
-def test_discounts_are_flagged():
+def test_cord_savings_are_flagged_and_the_order_discount_is_a_positive_credit():
     receipt_discount = convert_cord(ground_truth([{"nm": "CAKE", "price": "20.000"}],
                                                  sub_total={"discount_price": "-5.000"}))
     item_discount = convert_cord(ground_truth([{"nm": "CAKE", "price": "20.000", "discountprice": "2.000"}]))
     zero_discount = convert_cord(ground_truth([{"nm": "CAKE", "price": "20.000"}],
                                               sub_total={"discount_price": "0"}))
 
-    assert receipt_discount["has_discount"] is True and receipt_discount["discount"] == Decimal(-5000)
-    assert item_discount["has_discount"] is True
-    assert zero_discount["has_discount"] is False
+    assert receipt_discount["has_savings"] is True and receipt_discount["order_credit"] == Decimal(5000)
+    assert item_discount["has_savings"] is True and item_discount["order_credit"] is None
+    assert zero_discount["has_savings"] is False and zero_discount["order_credit"] == 0
 
 
 def test_missing_parts_and_odd_shapes():
@@ -120,8 +120,8 @@ def test_private_label_with_the_new_fields(tmp_path):
     path.write_text(json.dumps({
         "merchant": "  Maple Corner Bakery ", "date": "2026-03-14", "items": [
             {"name": "Sourdough Loaf", "quantity": "1", "price": "6.50"}],
-        "subtotal": "6.50", "discount": None, "tax": "0.52", "tip": "1.25", "total": "8.27",
-        "has_discount": False, "verified": True, "draft_model": "gpt-4o"}))
+        "subtotal": "6.50", "order_credit": None, "tax": "0.52", "tip": "1.25", "total": "8.27",
+        "has_savings": False, "verified": True, "draft_model": "gpt-4o"}))
 
     label = read_label(path, default_currency="USD")
 
@@ -135,8 +135,8 @@ def test_private_label_with_the_new_fields(tmp_path):
 def test_labels_without_the_new_fields_still_load(tmp_path):
     path = tmp_path / "cord-style.json"
     path.write_text(json.dumps({"items": [{"name": "TEA", "quantity": "1", "price": "8000"}],
-                                "subtotal": None, "discount": None, "tax": None, "total": "8000",
-                                "currency": "IDR", "has_discount": False}))
+                                "subtotal": None, "order_credit": None, "tax": None, "total": "8000",
+                                "currency": "IDR", "has_savings": False}))
 
     label = read_label(path)
 
@@ -156,3 +156,51 @@ def test_dates_load_only_as_iso(tmp_path, value, expected):
     assert label["date"] == expected
     assert label["verified"] is None   # only a real boolean counts
     assert label["currency"] == "USD"
+
+
+def test_a_refund_label_can_have_a_negative_total(tmp_path):
+    path = tmp_path / "refund.json"
+    path.write_text(json.dumps({"items": [{"name": "Returned Kettle", "quantity": "1", "price": "-24.99"}],
+                                "total": "-24.99", "verified": True}))
+
+    label = read_label(path, default_currency="USD")
+
+    assert label["total"] == Decimal("-24.99") and label["items"][0]["price"] == Decimal("-24.99")
+
+
+# -- renamed fields: order_credit (was discount), has_savings (was has_discount) -----------------
+
+def write_json(tmp_path, data):
+    path = tmp_path / "label.json"
+    path.write_text(json.dumps({"items": [], "total": "10.00", **data}))
+    return path
+
+
+def test_new_field_names_load(tmp_path):
+    label = read_label(write_json(tmp_path, {"order_credit": "2.00", "has_savings": True}), "USD")
+
+    assert label["order_credit"] == Decimal("2.00") and label["has_savings"] is True
+    assert "discount" not in label and "has_discount" not in label
+
+
+def test_old_field_names_load_as_the_new_ones(tmp_path):
+    label = read_label(write_json(tmp_path, {"discount": "1.50", "has_discount": True}), "USD")
+
+    assert label["order_credit"] == Decimal("1.50") and label["has_savings"] is True
+    assert "discount" not in label and "has_discount" not in label
+
+
+def test_a_new_name_wins_over_the_old_one(tmp_path):
+    label = read_label(write_json(tmp_path, {"order_credit": None, "discount": "1.50",
+                                             "has_savings": False, "has_discount": True}), "USD")
+
+    assert label["order_credit"] is None and label["has_savings"] is False
+
+
+def test_labels_are_written_with_the_new_names_only(tmp_path):
+    label = read_label(write_json(tmp_path, {"discount": "1.50", "has_discount": True}), "USD")
+
+    written = label_to_json(label)
+
+    assert written["order_credit"] == "1.50" and written["has_savings"] is True
+    assert "discount" not in written and "has_discount" not in written

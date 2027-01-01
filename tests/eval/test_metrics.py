@@ -7,9 +7,9 @@ import pytest
 from eval.metrics import aggregate, matched_name_similarity, name_similarity, price_scores, score_receipt
 
 
-def label(items, total, has_discount=False):
+def label(items, total, has_savings=False):
     return {"items": [{"name": n, "quantity": None, "price": None if p is None else D(p)} for n, p in items],
-            "total": None if total is None else D(total), "has_discount": has_discount}
+            "total": None if total is None else D(total), "has_savings": has_savings}
 
 
 def prediction(items, total, outcome="success", **extra):
@@ -100,13 +100,13 @@ def test_usage_fields_pass_through():
     assert row["error"] == "boom"
 
 
-def test_aggregate_rates_costs_and_discount_split():
+def test_aggregate_rates_costs_and_savings_split():
     rows = [
         score_receipt(label([("A", "1000")], "1000"),
                       prediction([("A", "1000")], "1000", estimated_cost=0.0003, seconds=3.0)),
-        score_receipt(label([("B", "2000")], "2000", has_discount=True),
+        score_receipt(label([("B", "2000")], "2000", has_savings=True),
                       prediction([("B", "2")], "2", estimated_cost=0.0006, seconds=5.0, retries=["LLM_SELF_CORRECTION"])),
-        score_receipt(label([("C", "3000")], "2500", has_discount=True),
+        score_receipt(label([("C", "3000")], "2500", has_savings=True),
                       prediction([("C", "3000")], "3000", outcome="partial", estimated_cost=0.0042, seconds=10.0,
                                  ocr_methods=["easyocr", "vision"], vision_calls=1)),
     ]
@@ -127,9 +127,9 @@ def test_aggregate_rates_costs_and_discount_split():
     assert overall["median_seconds"] == 5.0
     assert overall["vision_calls"] == 1
     assert overall["retries"] == {"LLM_SELF_CORRECTION": 1}
-    assert summary["with_discount"]["receipts"] == 2
-    assert summary["without_discount"]["receipts"] == 1
-    assert summary["without_discount"]["total_correct_rate"] == 1.0
+    assert summary["with_savings"]["receipts"] == 2
+    assert summary["without_savings"]["receipts"] == 1
+    assert summary["without_savings"]["total_correct_rate"] == 1.0
 
 
 def test_aggregate_of_nothing():
