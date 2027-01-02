@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from domain.parsing.parsing_result import ParsingResult
+from domain.validation.grounding import TOTAL_NOT_IN_TEXT, total_is_grounded
 from domain.validation.validation_utils import validate_response_content, validate_with_pydantic
 from prompts.retry_prompts import get_llm_fix_prompt, get_rag_prompt, get_vision_reparse_prompt
 from tracking import TokenUsage, extract_token_usage
@@ -40,6 +41,22 @@ def accept_validated(result: ParsingResult, data: Dict[str, Any]) -> ParsingResu
         result.parsed = None
         result.valid = False
         result.error = EMPTY_EXTRACTION
+    return result
+
+
+def ground_total(result: ParsingResult, source_text: Optional[str]) -> ParsingResult:
+    """Check the attempt's total against the OCR text it was parsed from.
+
+    Sets `total_grounded` (None without a numeric total). A valid attempt whose total is not
+    printed in the text becomes invalid with a "Total ... not found in OCR text" error: a
+    retry must not make the items-sum check pass by changing the total.
+    """
+    raw = result.raw_data if isinstance(result.raw_data, dict) else None
+    result.total_grounded = total_is_grounded(raw.get("total"), source_text) if raw else None
+    if result.valid and result.total_grounded is False:
+        result.valid = False
+        result.parsed = None
+        result.error = f"Total {raw.get('total')} {TOTAL_NOT_IN_TEXT}"
     return result
 
 
@@ -83,6 +100,8 @@ class ParserRetryStrategies:
                     severity = "large"
             except (ValueError, TypeError):
                 pass
+        elif TOTAL_NOT_IN_TEXT in error_message:
+            severity = "medium"      # self-correction, then RAG, like a mid-sized mismatch
         elif "missing" in error_message.lower():
             severity = "medium"
         elif "invalid" in error_message.lower():
@@ -108,6 +127,7 @@ class ParserRetryStrategies:
         )
         return self._invoke_and_validate(
             correction_prompt,
+            original_text,
             "Self-correction",
             "Self-correction failed",
             "Self-correction validation failed",
@@ -119,6 +139,7 @@ class ParserRetryStrategies:
         rag_prompt = get_rag_prompt(focused_context, original_text)
         return self._invoke_and_validate(
             rag_prompt,
+            original_text,
             "RAG",
             "RAG retry failed",
             "RAG validation failed",
@@ -147,6 +168,7 @@ class ParserRetryStrategies:
             vision_prompt = get_vision_reparse_prompt(fallback_text)
             parsed = self._invoke_and_validate(
                 vision_prompt,
+                fallback_text,
                 "OCR fallback",
                 "OCR fallback parsing failed",
                 "OCR fallback validation failed",
@@ -176,6 +198,23 @@ class ParserRetryStrategies:
                 strips if isinstance(strips, int) else 0)
 
     def _invoke_and_validate(
+        self,
+        prompt: str,
+        source_text: str,
+        exception_prefix: str,
+        parse_failure_prefix: str,
+        validation_failure_prefix: str,
+    ) -> ParsingResult:
+        """One LLM call; the reply is validated, including its total against `source_text`."""
+        result = self._invoke_and_validate_reply(
+            prompt, exception_prefix, parse_failure_prefix, validation_failure_prefix)
+        was_valid = result.valid
+        ground_total(result, source_text)
+        if was_valid and not result.valid:
+            result.error = f"{validation_failure_prefix}: {result.error}"
+        return result
+
+    def _invoke_and_validate_reply(
         self,
         prompt: str,
         exception_prefix: str,

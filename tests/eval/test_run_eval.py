@@ -58,9 +58,12 @@ class CrashOn:
 
 def test_run_eval_end_to_end(tmp_path, dataset):
     harness = PipelineHarness(tmp_path, persist=False)
-    harness.ocr.default = "ICED TEA 15.000\nFRIED RICE 25.000\nTOTAL 40.000"
+    harness.ocr.then_text("ICED TEA 15.000\nFRIED RICE 25.000\nTOTAL 40.000")
+    # OCR itself read the thousands separator as a decimal point: the wrong total is in the
+    # text, so it is grounded and the parse validates (a false success grounding can't catch)
+    harness.ocr.then_text("NOODLES 18.00\nTOTAL 18.00")
     harness.llm.then_json(llm_json(40000, ("Iced Tea", 15000), ("Fried Rice", 25000)))
-    harness.llm.then_json(llm_json(18.0, ("Noodles", 18.0)))   # thousands separator read as a decimal point
+    harness.llm.then_json(llm_json(18.0, ("Noodles", 18.0)))
     output = []
 
     path = run_eval.main(["--data-dir", str(dataset), "--split", "test"],
@@ -480,3 +483,44 @@ def test_the_estimate_line_says_vision_cost_grows_with_strips(tmp_path, dataset)
         assert bool(note) is expected, mode
         if note:
             assert "3024 x 4032 photo sent as 4 strips" in note[0]
+
+
+# -- grounded totals ----------------------------------------------------------------------------
+
+def test_total_grounded_reaches_the_results_the_aggregate_and_the_closing_line(tmp_path):
+    private = tmp_path / "private"
+    write_private(private, "r1", verified=True)
+    write_private(private, "r2", verified=True)
+    harness = PipelineHarness(tmp_path, persist=False)
+    harness.ocr.default = OCR_SECRET                           # prints TOTAL 15.50
+    harness.llm.then_json({"date": "2026-03-14", "total": 15.5,
+                           "items": [{"description": "Sourdough Loaf", "price": 6.5},
+                                     {"description": "Oat Latte", "price": 9.0}]})
+    for _ in range(3):                                         # r2: every attempt has an unprinted total
+        harness.llm.then_json({"date": "2026-03-14", "total": 15.0,
+                               "items": [{"description": "Sourdough Loaf", "price": 6.0},
+                                         {"description": "Oat Latte", "price": 9.0}]})
+    output = []
+
+    path = run_eval.main(["--dataset", "private", "--data-dir", str(private)],
+                         processor=harness.processor, results_dir=tmp_path / "results",
+                         log=output.append, now=lambda: STAMP)
+
+    results = json.loads(path.read_text())
+    r1, r2 = results["receipts"]
+    assert r1["prediction"]["total_grounded"] is True and r1["metrics"]["total_grounded"] is True
+    assert r1["metrics"]["outcome"] == "success"
+    assert r2["prediction"]["total_grounded"] is False and r2["metrics"]["total_grounded"] is False
+    assert r2["metrics"]["outcome"] == "partial" and r2["metrics"]["false_success"] is False
+    assert results["aggregate"]["overall"]["ungrounded_totals"] == 1
+    assert any("totals not in OCR text 1" in line for line in output)
+
+
+def test_total_grounded_is_none_without_a_total():
+    from eval.metrics import score_receipt
+
+    label = {"total": "15.50", "items": [], "currency": "USD"}
+    row = score_receipt(label, {"outcome": "failure", "total": None, "items": []})
+    assert row["total_grounded"] is None
+    row = score_receipt(label, {"outcome": "success", "total": "15.50", "items": [], "total_grounded": True})
+    assert row["total_grounded"] is True

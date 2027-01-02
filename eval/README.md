@@ -125,6 +125,12 @@ on repeated lines stops instead of running for minutes. A reply that hits the ca
 text and is flagged: `vision_truncated` in each receipt's metrics and prediction in the results
 file, and a count on the run's closing line, e.g. `Vision calls 23 (2 cut off at max_tokens)`.
 
+A parse is valid only if its total is an amount printed in the OCR text it was parsed from
+(the re-OCR text when the parser used it), so a retry can't make the items add up by changing
+the total or dropping an item; such an attempt counts as invalid, and the best attempt is kept
+as a partial. Each receipt's `total_grounded` (true, false, or null without a total) is in the
+results file, and the closing line counts them, e.g. `totals not in OCR text 2`.
+
 The mode is shown in the header line (`... (ocr: vision)`), stored in the results file's
 `meta.ocr`, and the rough cost accounts for it. Each receipt's `ocr_methods` and
 `vision_calls` record what actually ran.

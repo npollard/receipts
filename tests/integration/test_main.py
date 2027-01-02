@@ -26,6 +26,7 @@ def env(tmp_path, monkeypatch):
     (imgs / "b.jpg").write_bytes(b"b")
 
     ocr, llm = ScriptedOCR(default=OCR_TEXT), ScriptedLLM()
+    ocr.then_text(OCR_TEXT).then_text("STORE\nTEA 4.00\nJAM 3.00\nTOTAL 7.00")   # each prints its total
     llm.then_json(receipt_json(5.99, 3.49, 2.50)).then_json(receipt_json(7.0, 4.0, 3.0))
 
     def build(database_url=None, user_id=None):

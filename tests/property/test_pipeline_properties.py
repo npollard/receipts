@@ -76,7 +76,7 @@ def test_reprocessing_an_image_saves_it_once(runs, total):
     with tempfile.TemporaryDirectory() as directory:
         harness = _harness(directory)
         image = harness.image()
-        harness.ocr.default = "STORE\nITEM\nTOTAL"
+        harness.ocr.default = f"STORE\nITEM {total:.2f}\nTOTAL {total:.2f}"   # the total is printed
         harness.llm.then_json(receipt_json(total, total))
 
         statuses = [harness.run(image).status for _ in range(runs)]

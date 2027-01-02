@@ -54,7 +54,7 @@ def test_llm_self_correction_invokes_model_and_tracks_retry():
         return_value=APIResponse.success({"date": "2026-03-30", "total": 7.5, "items": [{"description": "Milk", "price": 7.5}]}),
     ):
         result = strategies.llm_self_correction_retry(
-            "OCR text",
+            "MILK 7.50\nTOTAL 7.50",   # the corrected total is printed in the text
             {"total": 7.0},
             {"severity": "small", "error_message": "Invalid total"},
         )
@@ -119,3 +119,37 @@ def test_ocr_fallback_invokes_vision_ocr_then_model():
     assert result.valid is True
     assert retries == ["OCR_FALLBACK"]
     ocr.extract_text.assert_called_once_with("receipt.jpg", use_vision_fallback=True)
+
+
+def test_every_retry_prompt_keeps_the_printed_total():
+    from prompts.retry_prompts import get_llm_fix_prompt, get_rag_prompt, get_vision_reparse_prompt
+
+    for prompt in (get_llm_fix_prompt("Total 5.98 does not match sum of items 5.99", "TOTAL 5.99", {}),
+                   get_rag_prompt("TOTAL 5.99", "TOTAL 5.99"),
+                   get_vision_reparse_prompt("TOTAL 5.99")):
+        assert "ground truth" in prompt and "Never change the total" in prompt
+        assert "never drop a printed item line" in prompt
+        assert "matches items" not in prompt and "consistency between total and item sum" not in prompt
+
+
+def test_an_unprinted_total_is_a_medium_error_so_retries_run():
+    strategies, _, _ = _strategies()
+    assert strategies.classify_validation_error("Total 5.98 not found in OCR text")["severity"] == "medium"
+
+
+def test_the_ocr_fallback_grounds_against_the_re_ocr_text():
+    llm = Mock()
+    llm.invoke.return_value = Mock(usage_metadata={"input_tokens": 1, "output_tokens": 1})
+    ocr = Mock(spec=["extract_text_with_observability"])
+    ocr.extract_text_with_observability.return_value = (
+        "MILK 7.50\nTOTAL 7.50", Mock(vision_input_tokens=0, vision_output_tokens=0,
+                                       vision_truncated=False, vision_strips=1))
+    strategies, _, _ = _strategies(llm=llm)
+    strategies.ocr_service = ocr
+    reply = {"date": "2026-03-30", "total": 7.5, "items": [{"description": "Milk", "price": 7.5}]}
+
+    with patch("domain.parsing.retry_strategies.validate_response_content", return_value=APIResponse.success(reply)), \
+         patch("domain.parsing.retry_strategies.validate_with_pydantic", return_value=APIResponse.success(reply)):
+        result = strategies.ocr_fallback_retry("receipt.jpg", {"severity": "large", "error_message": "x"})
+
+    assert result.valid is True and result.total_grounded is True

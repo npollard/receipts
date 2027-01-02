@@ -104,8 +104,8 @@ VISION_OCR_PROMPT = (
     "Transcribe this receipt line by line: one output line per printed line, from top to bottom. "
     "Keep each item's name, quantity and price on the same line, as printed. "
     "Write each line as many times as it is printed and no more. "
-    "Transcribe only what is printed: never guess a line you can't read; write [unreadable] "
-    "for it instead. "
+    "Transcribe only what is printed: never guess a line you can't read; "
+    "leave out a line you can't read. "
     "Output only the receipt's text: no markdown, no commentary."
 )
 # Added when the receipt is sent in several strips (core.images.split_into_strips)

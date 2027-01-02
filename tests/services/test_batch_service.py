@@ -90,8 +90,7 @@ def test_without_injected_processor_one_processor_is_built_per_batch(harness, mo
 
     monkeypatch.setattr(batch_module, "build_processor", fake_build)
     images = [harness.image(), harness.image(), harness.image()]
-    for _ in images:
-        harness.ocr.then_text(OCR_TEXT)
+    harness.ocr.then_text(OCR_TEXT).then_text("PEN 1.00\nTOTAL 1.00").then_text("INK 2.00\nTOTAL 2.00")
     harness.llm.then_json(receipt_json(5.99, 3.49, 2.50)).then_json(receipt_json(1.0, 1.0)).then_json(receipt_json(2.0, 2.0))
 
     service = BatchProcessingService(sequential_config(), database_url="sqlite:///x.db", user_id="u1", verbose=False)
@@ -105,7 +104,7 @@ def test_worker_initializer_builds_the_processor_once(harness, monkeypatch):
     built = []
     monkeypatch.setattr(batch_module, "build_processor", lambda url, user: built.append(1) or harness.processor)
     monkeypatch.setattr(batch_module, "_worker_processor", None)
-    harness.ocr.then_text(OCR_TEXT).then_text(OCR_TEXT)
+    harness.ocr.then_text(OCR_TEXT).then_text("PEN 1.00\nTOTAL 1.00")
     harness.llm.then_json(receipt_json(5.99, 3.49, 2.50)).then_json(receipt_json(1.0, 1.0))
 
     batch_module._init_worker(1, "sqlite:///x.db", "u1")

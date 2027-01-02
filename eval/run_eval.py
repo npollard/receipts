@@ -160,6 +160,7 @@ def prediction_from_result(result, seconds: float) -> Dict[str, Any]:
         "vision_calls": result.ocr_attempted_methods.count("vision"),
         "vision_truncated": getattr(result, "vision_truncated", False) is True,
         "vision_strips": getattr(result, "vision_strips", 0),
+        "total_grounded": grounded if isinstance(grounded := getattr(result, "total_grounded", None), bool) else None,
         "parse_input_tokens": usage.input_tokens - result.vision_input_tokens,
         "parse_output_tokens": usage.output_tokens - result.vision_output_tokens,
         "vision_input_tokens": result.vision_input_tokens,
@@ -284,7 +285,9 @@ def summary_table(summary: Dict[str, Any]) -> str:
     overall = summary["overall"]
     lines = _table(summary, ACCURACY_COLUMNS) + [""] + _table(summary, COST_COLUMNS)
     lines.append(f"Total cost ${overall['total_cost']:.4f}; Vision calls {overall['vision_calls']} "
-                 f"({overall['vision_truncated']} cut off at max_tokens); retries {overall['retries'] or 'none'}")
+                 f"({overall['vision_truncated']} cut off at max_tokens); "
+                 f"totals not in OCR text {overall['ungrounded_totals']}; "
+                 f"retries {overall['retries'] or 'none'}")
     return "\n".join(lines)
 
 

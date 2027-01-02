@@ -33,6 +33,10 @@ class ParsingResult:
     vision_truncated: bool = False
     # Images (receipt strips) those Vision OCR calls sent
     vision_strips: int = 0
+    # Whether the total is an amount printed in the OCR text this attempt was parsed from
+    # (domain.validation.grounding); None when there is no numeric total. An ungrounded total
+    # makes the attempt invalid.
+    total_grounded: Optional[bool] = None
 
     def __post_init__(self):
         if self.token_usage is None:

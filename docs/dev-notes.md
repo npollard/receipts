@@ -308,7 +308,53 @@ Phase 1: evaluation
     with strips may cost about the same per receipt as mini and read better: check
     `OCR_OPENAI_MODEL=gpt-4o` if mini with strips still invents items (the run's cost
     estimate assumes mini). draft_labels still sends one whole image (same 1/4 problem)
-  - Next: Vision run 3 with strips vs the EasyOCR baseline; read saved OCR at the seams
+  - [x] Vision run 3, strips (2027-01-01, OCR text saved): vs the EasyOCR baseline, price F1
+        0.56 → 0.78, date 73% → 86%, total correct 57% → 70%, failure 17% → 4%, success
+        22% → 48%. But false success 9% → 26%: 6 receipts (6370, 6371, 8563, 8566, 8567,
+        8569) pass validation with a wrong total and item F1 0.85–0.97. Mean $0.0290 (58×
+        the baseline's $0.0005), mean 24.7 s (baseline 12.4), 1 reply cut off; retries 11
+        self-correction, 8 RAG. Still weak: 8556 failure (F1 0, 58 s), 8557 (the sideways
+        photo) F1 0.00, 8558 F1 0.29; these 3 cost less ($0.022–0.025), so fewer strips,
+        probably landscape frames, where full-width strips cut across the text
+    Results 20270102T035739Z.json. Compare vs baseline: 13 better, 4 worse (5416, 6370,
+    8559, 8571), 4 mixed (6371, 8563, 8566, 8569: F1 up, total now wrong), 2 unchanged
+  - False successes explained (Claude read 6370 and 6371: saved OCR, prediction, label):
+    Vision read the printed total correctly both times. The first parse failed the
+    items-sum check (one misread price; a deposit line), and LLM_SELF_CORRECTION then
+    changed the total to the items' sum (6370) or dropped an item and changed the total to
+    match (6371). Neither final total appears anywhere in the OCR text. So self-correction
+    makes the check pass by editing the data. Fix: an attempt is valid only if its total is
+    an amount printed in the OCR text it was parsed from; tell self-correction never to
+    change a printed total. The other 4 not yet read
+    Done (CLI, 2027-01-01, uncommitted; 495 tests): `domain/validation/grounding.py`
+    (`amounts_in_text`, `total_is_grounded`); every attempt (first parse and each retry)
+    is checked against the text it came from, an unprinted total is a medium error ("Total
+    X not found in OCR text"), attempt_rank prefers a grounded total, and all three retry
+    prompts say the printed total is ground truth. `total_grounded` in results, and
+    "totals not in OCR text N" on the closing line. Known gaps: whole numbers up to 7
+    digits count as amounts (for CORD's rupiah), so a whole-number total can match a
+    quantity or time; item prices count too, so dropping an item and landing on another
+    printed amount (e.g. the subtotal) still passes; an OCR misread of the total itself
+    can't be caught. The items-sum check allows 1 cent
+  - [x] Vision run 4, strips + grounded totals (2027-01-02, results 20270102T042235Z.json,
+        OCR saved): vs run 3, total correct 70% → 91%, false success 26% → 4% (1: 8559),
+        success 48% → 26%, partial 48% → 65%, failure 4% → 9%, price F1 0.78 → 0.72, same
+        cost and time; 0 ungrounded totals kept; 2 replies cut off. All 6 earlier false
+        successes now have the right total. Of the F1 drop, 0.04 is IMG_8566 alone
+        (0.95 → failure); 6369 and 8565 also dropped (not read: may be run-to-run noise)
+  - IMG_8566 failure (Claude read its OCR): after the header, Vision wrote "[unreadable]"
+    on every line until the 4096-token cap (57 s). The new prompt's "write [unreadable]"
+    rule started a repetition loop; run 3, without it, read this receipt at F1 0.95.
+    Fix: drop the [unreadable] placeholder (keep "never guess")
+  - IMG_8559, the remaining false success: Vision lost the right-hand price column for
+    several lines (prices missing or out of place, "Total:" near the top), yet the parse
+    balances to the printed total, so it passes with item F1 0.50. Grounding can't catch
+    that; an item-level check could (later)
+    Done (CLI, 2027-01-02, uncommitted; 495 tests): the prompt now says "never guess a
+    line you can't read; leave out a line you can't read"; a test forbids "[unreadable]"
+  - Next: re-run (vs run 4); handle a receipt rotated within the frame
+    (8556–8558); then decide production OCR (auto with strips as the fallback vs always
+    Vision) given Vision's ~$0.029/receipt
 - [x] First private baseline, superseded by the one above (11 receipts, labels before the rule):
       success 27%, partial 36%, failure 36%, false success 9% (1), total correct 55%, mean
       price F1 0.50, date correct 60% (6/10), merchant 0% (not extracted). $0.0003 and 8.7 s

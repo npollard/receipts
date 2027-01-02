@@ -172,14 +172,16 @@ def test_a_small_receipt_is_one_image_with_the_single_image_prompt(image):
     assert obs.vision_strips == 1
 
 
-def test_prompt_has_the_strip_and_unreadable_rules():
+def test_prompt_has_the_strip_and_never_guess_rules():
     from services.ocr_service import VISION_STRIPS_PROMPT, vision_ocr_prompt
 
     for phrase in ("consecutive horizontal strips of one receipt", "top to bottom", "overlap",
                    "cut or repeated at a seam", "transcribed once"):
         assert phrase in VISION_STRIPS_PROMPT, phrase
-    for phrase in ("Transcribe only what is printed", "never guess", "[unreadable]"):
+    for phrase in ("Transcribe only what is printed", "never guess", "leave out a line you can't read"):
         assert phrase in VISION_OCR_PROMPT, phrase
+    # a placeholder for unreadable lines started a repetition loop on a long receipt
+    assert "[unreadable]" not in VISION_OCR_PROMPT + VISION_STRIPS_PROMPT
     assert vision_ocr_prompt(1) == VISION_OCR_PROMPT
     assert vision_ocr_prompt(3) == VISION_OCR_PROMPT + VISION_STRIPS_PROMPT
 

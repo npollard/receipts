@@ -61,6 +61,7 @@ class PipelineResult:
     vision_output_tokens: int = 0
     vision_truncated: bool = False  # a Vision OCR reply (OCR stage or parser re-OCR) hit max_tokens
     vision_strips: int = 0          # images (receipt strips) sent to Vision OCR, all calls
+    total_grounded: Optional[bool] = None  # the parse's total is printed in its OCR text (None: no total)
     ocr_method: str = "none"
     ocr_quality: float = 0.0
     ocr_attempted_methods: List[str] = field(default_factory=list)
@@ -182,6 +183,8 @@ class Processor:
                                     parsing.vision_usage.output_tokens)
         result.vision_truncated = result.vision_truncated or getattr(parsing, "vision_truncated", False) is True
         result.vision_strips += _count(getattr(parsing, "vision_strips", 0))
+        grounded = getattr(parsing, "total_grounded", None)
+        result.total_grounded = grounded if isinstance(grounded, bool) else None
         # The parser may have re-OCR'd the image (OCR_FALLBACK). Report it, and when the
         # result came from that text, store and report the text it was parsed from.
         result.ocr_attempted_methods.extend(parsing.reocr_methods or [])

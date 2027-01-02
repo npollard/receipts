@@ -4,6 +4,8 @@ These replace the scenario files that ran on the old test-only pipeline copy
 (harness/, pipeline_tests/, pipeline/test_*). See NOTES.md "Test suite audit".
 """
 
+from decimal import Decimal
+
 import pytest
 
 from core.exceptions import DatabaseConnectionError, DataIntegrityError
@@ -146,7 +148,7 @@ def test_same_receipt_content_from_another_photo_is_a_duplicate(harness):
 
 
 def test_different_receipts_are_saved_separately(harness):
-    harness.ocr.then_text(OCR_TEXT).then_text(OCR_TEXT)
+    harness.ocr.then_text(OCR_TEXT).then_text("STORE\nTEA 4.00\nJAM 3.00\nTOTAL 7.00")
     harness.llm.then_json(receipt_json(5.99, 3.49, 2.50)).then_json(receipt_json(7.00, 4.00, 3.00))
 
     results = [harness.run(harness.image()), harness.run(harness.image())]
@@ -277,13 +279,13 @@ def test_better_vision_attempt_is_kept_with_its_ocr_text(harness):
     harness.ocr.vision_text = OCR_TEXT
     harness.llm.then_json(receipt_json(30.00, 3.49, 2.50))  # off by 24.01 (large)
     harness.llm.then_json(receipt_json(40.00, 3.49, 2.50))  # focused-context retry: worse
-    harness.llm.then_json(receipt_json(6.49, 3.49, 2.50))   # after OCR_FALLBACK: off by 0.50
+    harness.llm.then_json(receipt_json(5.99, 3.49, 2.00))   # after OCR_FALLBACK: printed total, off by 0.50
 
     result = harness.run(image)
 
     assert result.retries == ["RAG_FOCUSED_CONTEXT", "OCR_FALLBACK"]
     assert result.status == PipelineStatus.PARTIAL
-    assert result.raw_data["total"] == 6.49
+    assert result.raw_data["total"] == 5.99
     assert result.ocr_method == "vision"
     assert result.ocr_text == OCR_TEXT
 
@@ -514,3 +516,58 @@ def test_llm_calls_are_bounded_per_image(harness):
     harness.run(image)
 
     assert len(harness.llm.prompts) == 3
+
+
+# -- grounded totals --------------------------------------------------------------------------
+
+GROUNDED_TEXT = "STORE\nMILK 3.49\nBREAD 2.50\nTOTAL 5.99"
+
+
+def test_self_correction_that_changes_the_total_to_the_items_sum_is_rejected(harness):
+    harness.ocr.then_text(GROUNDED_TEXT)
+    # (off by 5 cents: the items-sum check lets a difference of one cent through)
+    harness.llm.then_json(receipt_json(5.99, 3.49, 2.45))   # printed total; a price misread
+    harness.llm.then_json(receipt_json(5.94, 3.49, 2.45))   # "fixed" by changing the total
+
+    result = harness.run(harness.image())
+
+    assert result.retries == ["LLM_SELF_CORRECTION"]
+    assert result.status == PipelineStatus.PARTIAL
+    assert result.raw_data["total"] == 5.99                  # the first parse is the best attempt
+    assert result.total_grounded is True
+
+
+def test_the_self_correction_prompt_says_the_printed_total_is_ground_truth(harness):
+    harness.ocr.then_text(GROUNDED_TEXT)
+    harness.llm.then_json(receipt_json(5.99, 3.49, 2.45)).then_json(receipt_json(5.94, 3.49, 2.45))
+
+    harness.run(harness.image())
+
+    prompt = harness.llm.prompts[1]
+    assert "TOTAL printed on the receipt is the ground truth" in prompt
+    assert "keep it exactly as printed" in prompt
+    assert "fix item prices, missing items, savings or deposits instead" in prompt
+    assert "Never change the total, and never drop a printed item line" in prompt
+    assert "Fix output so that TOTAL matches sum of items" not in prompt
+
+
+def test_a_grounded_first_parse_that_validates_is_an_unchanged_success(harness):
+    harness.ocr.then_text(GROUNDED_TEXT)
+    harness.llm.then_json(receipt_json(5.99, 3.49, 2.50))
+
+    result = harness.run(harness.image())
+
+    assert result.status == PipelineStatus.SUCCESS and result.retries == []
+    assert result.receipt.total == Decimal("5.99") and result.total_grounded is True
+    assert len(harness.llm.prompts) == 1
+
+
+def test_an_unprinted_first_total_is_retried_and_a_grounded_correction_wins(harness):
+    harness.ocr.then_text(GROUNDED_TEXT)
+    harness.llm.then_json(receipt_json(5.90, 3.40, 2.50))   # validates, but 5.90 isn't printed
+    harness.llm.then_json(receipt_json(5.99, 3.49, 2.50))   # self-correction: printed total
+
+    result = harness.run(harness.image())
+
+    assert result.retries == ["LLM_SELF_CORRECTION"]
+    assert result.status == PipelineStatus.SUCCESS and result.total_grounded is True

@@ -8,7 +8,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from contracts.interfaces import ImageProcessingInterface, LanguageModelInterface, ReceiptParsingInterface
 from core.logging import get_parser_logger
 from domain.parsing.parsing_result import ParsingResult
-from domain.parsing.retry_strategies import ParserRetryStrategies, accept_validated
+from domain.parsing.retry_strategies import ParserRetryStrategies, accept_validated, ground_total
 from domain.validation.validation_utils import validate_response_content, validate_with_pydantic
 from tracking import TokenUsage, extract_token_usage
 
@@ -32,7 +32,8 @@ def attempt_rank(result: ParsingResult) -> Tuple:
     """Sort key for parse attempts: lower is better.
 
     A valid attempt first; then, among attempts with at least one item and a numeric
-    total, the smallest |total - sum of item prices| (ties: more items); then attempts
+    total, one whose total is printed in its OCR text (`total_grounded`) before one whose
+    total isn't, then the smallest |total - sum of item prices| (ties: more items); then attempts
     with items but no comparable total, by item count; then JSON with nothing in it;
     then no JSON at all.
     """
@@ -48,7 +49,8 @@ def attempt_rank(result: ParsingResult) -> Tuple:
     total = _number(raw.get("total"))
     if total is not None:
         prices = sum((_number(item.get("price")) or Decimal("0")) for item in items)
-        return (1, abs(total - prices), -len(items))
+        grounded = 0 if result.total_grounded is True else 1
+        return (1, grounded, abs(total - prices), -len(items))
     return (2, -len(items))
 
 
@@ -200,6 +202,7 @@ Expected JSON format:
                 error=best.error or "Validation failed",
                 ocr_text=best.ocr_text,
                 ocr_method=best.ocr_method,
+                total_grounded=best.total_grounded,
             ))
         except Exception as e:  # defensive: never raise to the pipeline
             logger.error(f"Unexpected error in validation-driven retry: {e}")
@@ -225,7 +228,13 @@ Remember: Return ONLY: JSON object, nothing else.
 """
 
     def parse_text(self, text: str) -> ParsingResult:
-        """One LLM call: OCR text -> ParsingResult. Never raises."""
+        """One LLM call: OCR text -> ParsingResult, its total checked against the text.
+
+        Never raises.
+        """
+        return ground_total(self._parse_reply(text), text)
+
+    def _parse_reply(self, text: str) -> ParsingResult:
         result = ParsingResult()
 
         if not text or not text.strip():
