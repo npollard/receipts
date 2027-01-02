@@ -31,6 +31,8 @@ class ParsingResult:
     vision_usage: TokenUsage = field(default_factory=TokenUsage)
     # True when one of those Vision OCR replies stopped at its max_tokens limit
     vision_truncated: bool = False
+    # Images (receipt strips) those Vision OCR calls sent
+    vision_strips: int = 0
 
     def __post_init__(self):
         if self.token_usage is None:

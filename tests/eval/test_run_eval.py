@@ -106,11 +106,11 @@ def test_limit_and_missing_data(tmp_path, dataset):
     assert not (tmp_path / "results").exists()
 
 
-def test_cost_estimate_uses_the_dev_notes_prices():
+def test_cost_estimate_uses_the_parse_price_and_the_vision_tile_math():
     typical, worst = run_eval.estimate_cost(20)
 
     assert typical == pytest.approx(20 * 0.0003)
-    assert worst == pytest.approx(20 * (3 * 0.0003 + 0.0038))
+    assert worst == pytest.approx(20 * (3 * 0.0003 + run_eval.VISION_COST))
 
 
 # -- download_cord ------------------------------------------------------------------------------
@@ -297,9 +297,10 @@ def test_tables_split_by_savings():
 
 def test_cost_estimate_per_ocr_mode():
     assert run_eval.estimate_cost(10) == run_eval.estimate_cost(10, "auto")
-    assert run_eval.estimate_cost(10, "auto") == pytest.approx((10 * 0.0003, 10 * (3 * 0.0003 + 0.0038)))
+    vision = run_eval.VISION_COST
+    assert run_eval.estimate_cost(10, "auto") == pytest.approx((10 * 0.0003, 10 * (3 * 0.0003 + vision)))
     assert run_eval.estimate_cost(10, "easyocr") == pytest.approx((10 * 0.0003, 10 * 3 * 0.0003))
-    assert run_eval.estimate_cost(10, "vision") == pytest.approx((10 * (0.0003 + 0.0038), 10 * (3 * 0.0003 + 0.0038)))
+    assert run_eval.estimate_cost(10, "vision") == pytest.approx((10 * (0.0003 + vision), 10 * (3 * 0.0003 + vision)))
 
 
 @pytest.mark.parametrize("mode", ["auto", "easyocr", "vision"])
@@ -366,6 +367,7 @@ def test_save_ocr_writes_one_file_per_receipt_under_the_run_timestamp(tmp_path):
     saved = (folder / "r1.txt").read_text()
     assert saved.startswith("# ocr method: easyocr (attempted: easyocr)\n"
                             f"# text length: {len(OCR_SECRET)}\n"
+                            "# vision strips: 0\n"
                             "# vision reply cut off: no\n# ----\n")
     assert OCR_SECRET in saved
 
@@ -427,3 +429,54 @@ def test_a_truncated_vision_reply_is_counted_in_results_and_the_closing_line(tmp
     assert any("Vision calls 1 (1 cut off at max_tokens)" in line for line in output)
     saved = (private / "debug" / "ocr" / "20270102T081500Z" / "r1.txt").read_text()
     assert "# vision reply cut off: yes" in saved
+
+
+# -- strips: results, header, cost ------------------------------------------------------------
+
+def test_vision_strips_reach_the_results_and_the_save_ocr_header(tmp_path):
+    private, harness = private_harness(tmp_path)
+    harness.ocr.then_text(OCR_SECRET, method="vision", quality=0.8)
+    original = harness.ocr._obs
+    calls = []
+
+    def obs(*args):
+        result = original(*args)
+        calls.append(1)
+        result.vision_strips = 4 if len(calls) == 1 else 0
+        return result
+
+    harness.ocr._obs = obs
+
+    path = run_eval.main(["--dataset", "private", "--data-dir", str(private), "--save-ocr"],
+                         processor=harness.processor, results_dir=tmp_path / "results",
+                         log=lambda *_: None, now=lambda: STAMP)
+
+    results = json.loads(path.read_text())
+    assert [r["metrics"]["vision_strips"] for r in results["receipts"]] == [4, 0]
+    assert [r["prediction"]["vision_strips"] for r in results["receipts"]] == [4, 0]
+    assert results["aggregate"]["overall"]["vision_strips"] == 4
+    folder = private / "debug" / "ocr" / "20270102T081500Z"
+    assert "# vision strips: 4\n" in (folder / "r1.txt").read_text()
+    assert "# vision strips: 0\n" in (folder / "r2.txt").read_text()
+
+
+def test_vision_cost_comes_from_the_tile_math():
+    assert run_eval.image_tokens(3024, 4032) == 2833 + 4 * 5667          # 768 x 1024: 2 x 2 tiles
+    assert run_eval.image_tokens(3024, 1136) == 2833 + 8 * 5667          # a strip: 2045 x 768: 4 x 2 tiles
+    cost, strips = run_eval.vision_call_cost(3024, 4032)
+    assert strips == 4 and cost == pytest.approx(4 * (2833 + 8 * 5667) * 0.15 / 1_000_000)
+    assert (run_eval.VISION_COST, run_eval.TYPICAL_STRIPS) == (cost, strips)
+    small_cost, one = run_eval.vision_call_cost(1000, 800)
+    assert one == 1 and small_cost < cost
+
+
+def test_the_estimate_line_says_vision_cost_grows_with_strips(tmp_path, dataset):
+    for mode, expected in (("vision", True), ("auto", True), ("easyocr", False)):
+        output = []
+        run_eval.main(["--data-dir", str(dataset), "--limit", "1", "--ocr", mode],
+                      processor=type("P", (), {"process": lambda self, p: (_ for _ in ()).throw(RuntimeError())})(),
+                      results_dir=tmp_path / mode, log=output.append)
+        note = [line for line in output if line.startswith("Vision cost grows with the strip count")]
+        assert bool(note) is expected, mode
+        if note:
+            assert "3024 x 4032 photo sent as 4 strips" in note[0]

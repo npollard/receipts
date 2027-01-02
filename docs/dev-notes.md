@@ -296,6 +296,19 @@ Phase 1: evaluation
     F1. This likely also explains the bad gpt-4o drafts (same scaling). Fix to try: send
     the receipt as overlapping horizontal strips (wide, ~2.5:1), which keeps ~2/3 of the
     resolution after OpenAI's scaling
+    Done (CLI, 2027-01-01, uncommitted; 461 tests): `core.images.split_into_strips` cuts the
+    upright full-size image into full-width strips that each keep >= 60% after the scaling,
+    overlapping 15% (3024 × 4032 → 4 strips of 3024 × 1136, 68%); a small or wide image goes
+    whole. All strips go in one request at "high", with a seam rule and "[unreadable]
+    instead of guessing" in the prompt. Max tokens now 4096. `vision_strips` in results and
+    the --save-ocr header. Cost: gpt-4o-mini bills an image as 2833 + 5667 tokens per 512 px
+    tile, so 4 strips ≈ 193k input tokens ≈ $0.029 per receipt (8× the whole photo's
+    $0.0038; the estimate line now uses this tile math). By the same published prices
+    gpt-4o images cost about half as much per tile (85 + 170 tokens at $2.50/M), so gpt-4o
+    with strips may cost about the same per receipt as mini and read better: check
+    `OCR_OPENAI_MODEL=gpt-4o` if mini with strips still invents items (the run's cost
+    estimate assumes mini). draft_labels still sends one whole image (same 1/4 problem)
+  - Next: Vision run 3 with strips vs the EasyOCR baseline; read saved OCR at the seams
 - [x] First private baseline, superseded by the one above (11 receipts, labels before the rule):
       success 27%, partial 36%, failure 36%, false success 9% (1), total correct 55%, mean
       price F1 0.50, date correct 60% (6/10), merchant 0% (not extracted). $0.0003 and 8.7 s

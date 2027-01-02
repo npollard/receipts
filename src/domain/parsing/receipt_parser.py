@@ -135,18 +135,21 @@ Expected JSON format:
         best: Optional[ParsingResult] = None
         reocr_methods: List[str] = []
         vision_truncated = False
+        vision_strips = 0
 
         def finish(result: ParsingResult) -> ParsingResult:
             result.token_usage = usage
             result.vision_usage = vision_usage
             result.vision_truncated = vision_truncated
+            result.vision_strips = vision_strips
             result.retries = list(self.current_retries)
             result.reocr_methods = list(reocr_methods)
             return result
 
         def record(result: ParsingResult) -> bool:
-            nonlocal best, vision_truncated
+            nonlocal best, vision_truncated, vision_strips
             vision_truncated = vision_truncated or result.vision_truncated
+            vision_strips += result.vision_strips
             if result.ocr_method:
                 reocr_methods.append(result.ocr_method)
             usage.add_usage(result.token_usage.input_tokens, result.token_usage.output_tokens)

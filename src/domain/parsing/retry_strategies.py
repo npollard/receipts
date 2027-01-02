@@ -136,9 +136,10 @@ class ParserRetryStrategies:
         result.ocr_method = "vision"
 
         try:
-            fallback_text, vision_usage, truncated = self._vision_reocr(image_path)
+            fallback_text, vision_usage, truncated, strips = self._vision_reocr(image_path)
             result.vision_usage = vision_usage
             result.vision_truncated = truncated
+            result.vision_strips = strips
             if not fallback_text or fallback_text.strip() == "":
                 result.error = "OCR fallback returned empty text"
                 return result
@@ -154,21 +155,25 @@ class ParserRetryStrategies:
             parsed.ocr_method = "vision"
             parsed.vision_usage = vision_usage
             parsed.vision_truncated = truncated
+            parsed.vision_strips = strips
             return parsed
         except Exception as e:
             result.error = f"OCR fallback failed: {str(e)}"
             return result
 
     def _vision_reocr(self, image_path: str):
-        """Vision OCR of the image: (text, TokenUsage of the Vision call, reply cut off at max_tokens)."""
+        """Vision OCR of the image: (text, TokenUsage of the Vision call, reply cut off at
+        max_tokens, number of strips sent)."""
         usage = TokenUsage()
         extract = getattr(self.ocr_service, "extract_text_with_observability", None)
         if extract is None:
-            return self.ocr_service.extract_text(image_path, use_vision_fallback=True), usage, False
+            return self.ocr_service.extract_text(image_path, use_vision_fallback=True), usage, False, 0
         text, obs = extract(image_path, use_vision_fallback=True)
         usage.add_usage(getattr(obs, "vision_input_tokens", 0) or 0,
                         getattr(obs, "vision_output_tokens", 0) or 0)
-        return text, usage, getattr(obs, "vision_truncated", False) is True
+        strips = getattr(obs, "vision_strips", 0)
+        return (text, usage, getattr(obs, "vision_truncated", False) is True,
+                strips if isinstance(strips, int) else 0)
 
     def _invoke_and_validate(
         self,

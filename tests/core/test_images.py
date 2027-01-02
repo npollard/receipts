@@ -176,7 +176,7 @@ def test_uploads_are_capped_at_2048_but_easyocr_gets_the_full_size(tmp_path):
     assert OCRService()._preprocess_image(str(large))["image_array"].shape == (3000, 4000, 3)
 
 
-def test_vision_ocr_sends_large_images_at_2048(tmp_path):
+def test_vision_ocr_sends_large_images_as_strips_capped_at_2048(tmp_path):
     from types import SimpleNamespace
     from services.ocr_service import OCRService
 
@@ -186,10 +186,65 @@ def test_vision_ocr_sends_large_images_at_2048(tmp_path):
 
     class LLM:
         def invoke(self, messages):
-            sent.append(messages[0].content[1]["image_url"]["url"])
+            sent.extend(part["image_url"]["url"] for part in messages[0].content[1:])
             return SimpleNamespace(content="text")
 
     service.vision_llm = LLM()
     service._extract_vision_text(str(large))
 
-    assert Image.open(io.BytesIO(base64.b64decode(sent[0].split(",", 1)[1]))).size == (2048, 1536)
+    sizes = [Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))).size for url in sent]
+    assert len(sizes) == 3 and all(max(size) <= 2048 for size in sizes)   # wide: 3 full-width strips
+
+
+# -- strips for Vision OCR ------------------------------------------------------------------------
+
+from core.images import (  # noqa: E402
+    STRIP_MIN_RESOLUTION, openai_high_detail_size, retained_resolution, split_into_strips, strip_boxes,
+)
+
+
+def test_openai_scaling_rule():
+    assert openai_high_detail_size(3024, 4032) == (768, 1024)     # fit 2048, then shortest side 768
+    assert openai_high_detail_size(1000, 800) == (960, 768)
+    assert openai_high_detail_size(500, 400) == (500, 400)         # small: unchanged
+    assert retained_resolution(3024, 4032) == pytest.approx(768 / 3024)
+
+
+def test_a_tall_photo_becomes_overlapping_full_width_strips_covering_the_height():
+    boxes = strip_boxes(3024, 4032)
+    heights = [bottom - top for top, bottom in boxes]
+
+    assert len(boxes) == 4
+    assert boxes[0][0] == 0 and boxes[-1][1] == 4032
+    assert [top for top, _ in boxes] == sorted(top for top, _ in boxes)
+    assert len(set(heights)) == 1
+    for (_, bottom), (next_top, _) in zip(boxes, boxes[1:]):
+        assert (bottom - next_top) / heights[0] == pytest.approx(0.15, abs=0.01)
+    assert all(retained_resolution(3024, h) >= STRIP_MIN_RESOLUTION for h in heights)
+    assert 2.4 <= 3024 / heights[0] <= 2.8                          # about 2.5:1
+
+
+@pytest.mark.parametrize("size", [(1000, 800), (4000, 1000), (1170, 2532), (640, 640)])
+def test_small_or_wide_images_are_one_strip(size):
+    assert strip_boxes(*size) == [(0, size[1])]
+
+
+def test_very_long_receipts_get_more_strips_each_keeping_the_resolution():
+    boxes = strip_boxes(3024, 12000)
+
+    assert len(boxes) > 4 and boxes[-1][1] == 12000
+    assert all(retained_resolution(3024, b - t) >= STRIP_MIN_RESOLUTION for t, b in boxes)
+
+
+def test_split_into_strips_returns_crops_in_order_top_to_bottom():
+    image = Image.new("RGB", (3024, 4032), "white")
+    bands = [(0, 0, 0), (60, 60, 60), (120, 120, 120), (180, 180, 180)]
+    for i, color in enumerate(bands):                  # 4 horizontal bands, darkest at the top
+        image.paste(color, (0, i * 1008, 3024, (i + 1) * 1008))
+
+    strips = split_into_strips(image)
+
+    assert len(strips) == 4 and all(strip.size[0] == 3024 for strip in strips)
+    tops = [strip.getpixel((10, 0)) for strip in strips]
+    assert tops[0] == bands[0] and tops == sorted(tops)
+    assert strips[-1].getpixel((10, strips[-1].size[1] - 1)) == bands[-1]

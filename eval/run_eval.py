@@ -30,6 +30,7 @@ enforce_thread_limits(_runtime_config)
 import argparse
 import json
 import logging
+import math
 import sys
 import time
 from datetime import datetime, timezone
@@ -46,9 +47,36 @@ DEFAULT_DATA_DIR = EVAL_DIR / "data" / "cord"
 DEFAULT_PRIVATE_DIR = EVAL_DIR / "data" / "private"
 DEFAULT_RESULTS_DIR = EVAL_DIR / "results"
 
-# Rough prices from docs/dev-notes.md (gpt-4o-mini): one parse call, one Vision OCR call.
+# Rough price of one parse call, from docs/dev-notes.md (gpt-4o-mini).
 PARSE_COST = 0.0003
-VISION_COST = 0.0038
+
+# Vision OCR sends the receipt in strips (core.images.split_into_strips), so its cost comes from
+# OpenAI's image tile math rather than a flat price per call: at detail "high" each image is
+# scaled (fit 2048 x 2048, shortest side 768) and costs a base plus a count per 512 px tile.
+# These are gpt-4o-mini's image token counts and input price; the reply's tokens are not included.
+VISION_IMAGE_BASE_TOKENS = 2833
+VISION_TILE_TOKENS = 5667
+VISION_INPUT_PRICE_PER_M = 0.15
+TYPICAL_PHOTO = (3024, 4032)  # a phone photo, portrait
+
+
+def image_tokens(width: int, height: int) -> int:
+    """Input tokens of one image at detail "high" (gpt-4o-mini)."""
+    from core.images import openai_high_detail_size
+    scaled_w, scaled_h = openai_high_detail_size(width, height)
+    tiles = math.ceil(scaled_w / 512) * math.ceil(scaled_h / 512)
+    return VISION_IMAGE_BASE_TOKENS + tiles * VISION_TILE_TOKENS
+
+
+def vision_call_cost(width: int, height: int) -> Tuple[float, int]:
+    """(USD of the images, strip count) of one Vision OCR call on an image of this size."""
+    from core.images import strip_boxes
+    boxes = strip_boxes(width, height)
+    tokens = sum(image_tokens(width, bottom - top) for top, bottom in boxes)
+    return tokens * VISION_INPUT_PRICE_PER_M / 1_000_000, len(boxes)
+
+
+VISION_COST, TYPICAL_STRIPS = vision_call_cost(*TYPICAL_PHOTO)
 MAX_PARSES_PER_RECEIPT = 3  # 1 parse + up to 2 retries
 MAX_VISION_PER_RECEIPT = 1  # OCR-stage fallback or parser re-OCR, never both
 
@@ -131,6 +159,7 @@ def prediction_from_result(result, seconds: float) -> Dict[str, Any]:
         "ocr_methods": list(result.ocr_attempted_methods),
         "vision_calls": result.ocr_attempted_methods.count("vision"),
         "vision_truncated": getattr(result, "vision_truncated", False) is True,
+        "vision_strips": getattr(result, "vision_strips", 0),
         "parse_input_tokens": usage.input_tokens - result.vision_input_tokens,
         "parse_output_tokens": usage.output_tokens - result.vision_output_tokens,
         "vision_input_tokens": result.vision_input_tokens,
@@ -181,6 +210,7 @@ def save_ocr_text(folder: Path, receipt_id: str, result) -> Path:
         attempted = ", ".join(result.ocr_attempted_methods) or "none"
         header = [f"ocr method: {result.ocr_method} (attempted: {attempted})"]
     header += [f"text length: {len(text)}",
+               f"vision strips: {result.vision_strips if result is not None else 0}",
                f"vision reply cut off: {'yes' if result is not None and result.vision_truncated else 'no'}"]
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{receipt_id}.txt"
@@ -302,8 +332,12 @@ def main(argv=None, processor=None, results_dir: Path = DEFAULT_RESULTS_DIR, log
                     "vision": "one Vision call and one parse each"}[args.ocr]
     worst_note = {"auto": "all retries and a Vision call", "easyocr": "all retries",
                   "vision": "all retries"}[args.ocr]
-    log(f"Rough cost: about ${typical:.4f} ({typical_note}; ${PARSE_COST}/parse, ${VISION_COST}/Vision call); "
-        f"at most ${worst:.4f} if every receipt needs {worst_note}")
+    log(f"Rough cost: about ${typical:.4f} ({typical_note}; ${PARSE_COST}/parse, "
+        f"${VISION_COST:.4f}/Vision call); at most ${worst:.4f} if every receipt needs {worst_note}")
+    if args.ocr != "easyocr":
+        width, height = TYPICAL_PHOTO
+        log(f"Vision cost grows with the strip count: ${VISION_COST:.4f} assumes a {width} x {height} photo "
+            f"sent as {TYPICAL_STRIPS} strips (image tokens only)")
 
     started = now()
     stamp = started.strftime('%Y%m%dT%H%M%SZ')

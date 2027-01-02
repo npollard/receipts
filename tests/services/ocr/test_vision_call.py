@@ -37,11 +37,12 @@ def service_with(llm, **kwargs):
 
 
 def test_vision_client_has_max_tokens_from_config(monkeypatch):
-    assert OCRService().vision_llm.max_tokens == 2048
+    assert OCRService().vision_llm.max_tokens == 4096
     assert OCRService(config=OCRConfig(vision_max_tokens=512)).vision_llm.max_tokens == 512
     monkeypatch.setenv("OCR_VISION_MAX_TOKENS", "1024")
     assert OCRConfig.from_environment().vision_max_tokens == 1024
-    assert OCRConfig.from_dict({}).vision_max_tokens == 2048
+    assert OCRConfig.from_dict({}).vision_max_tokens == 4096
+    assert OCRConfig().vision_max_tokens == 4096
     assert OCRConfig().override(vision_max_tokens=300).vision_max_tokens == 300
 
 
@@ -68,7 +69,7 @@ def test_a_length_reply_is_kept_flagged_and_logged(image, caplog):
 
     assert text == INVENTED
     assert obs.vision_truncated is True and obs.to_dict()["vision_truncated"] is True
-    assert any("stopped at max_tokens (2048)" in r.getMessage() for r in caplog.records)
+    assert any("stopped at max_tokens (4096)" in r.getMessage() for r in caplog.records)
     assert all("MILK" not in r.getMessage() for r in caplog.records)
 
 
@@ -131,3 +132,62 @@ def test_no_truncation_by_default(tmp_path):
     harness.llm.then_json(receipt_json(6.98, 3.49, 3.49))
 
     assert harness.run(harness.image()).vision_truncated is False
+
+
+# -- strips ---------------------------------------------------------------------------------------
+
+def test_a_tall_receipt_is_sent_as_strips_in_one_request(tmp_path):
+    import base64, io
+    from services.ocr_service import VISION_STRIPS_PROMPT
+
+    path = tmp_path / "tall.jpg"
+    image = Image.new("RGB", (3024, 4032), "white")
+    for i in range(4):
+        image.paste((i * 60,) * 3, (0, i * 1008, 3024, (i + 1) * 1008))
+    image.save(path, format="JPEG")
+    llm = FakeVisionLLM()
+    service = service_with(llm)
+
+    text, obs = service.extract_text_with_observability(str(path))
+
+    assert len(llm.messages) == 1                          # one request
+    content = llm.messages[0][0].content
+    assert content[0]["text"] == VISION_OCR_PROMPT + VISION_STRIPS_PROMPT
+    parts = content[1:]
+    assert len(parts) == 4 and all(p["type"] == "image_url" and p["image_url"]["detail"] == "high" for p in parts)
+    sent = [Image.open(io.BytesIO(base64.b64decode(p["image_url"]["url"].split(",", 1)[1]))) for p in parts]
+    assert all(s.format == "JPEG" and max(s.size) <= 2048 for s in sent)
+    brightness = [s.convert("L").getpixel((5, 0)) for s in sent]
+    assert brightness == sorted(brightness)                 # top to bottom
+    assert obs.vision_strips == 4 and obs.to_dict()["vision_strips"] == 4
+
+
+def test_a_small_receipt_is_one_image_with_the_single_image_prompt(image):
+    llm = FakeVisionLLM()
+
+    text, obs = service_with(llm).extract_text_with_observability(image)
+
+    content = llm.messages[0][0].content
+    assert len(content) == 2 and content[0]["text"] == VISION_OCR_PROMPT
+    assert obs.vision_strips == 1
+
+
+def test_prompt_has_the_strip_and_unreadable_rules():
+    from services.ocr_service import VISION_STRIPS_PROMPT, vision_ocr_prompt
+
+    for phrase in ("consecutive horizontal strips of one receipt", "top to bottom", "overlap",
+                   "cut or repeated at a seam", "transcribed once"):
+        assert phrase in VISION_STRIPS_PROMPT, phrase
+    for phrase in ("Transcribe only what is printed", "never guess", "[unreadable]"):
+        assert phrase in VISION_OCR_PROMPT, phrase
+    assert vision_ocr_prompt(1) == VISION_OCR_PROMPT
+    assert vision_ocr_prompt(3) == VISION_OCR_PROMPT + VISION_STRIPS_PROMPT
+
+
+def test_easyocr_sends_no_strips(image):
+    service = OCRService()
+    service._extract_easyocr_text = lambda path: "CORNER GROCERY\nMILK 3.49\nTOTAL 3.49\nTHANK YOU"
+
+    text, obs = service.extract_text_with_observability(image)
+
+    assert obs.method == "easyocr" and obs.vision_strips == 0

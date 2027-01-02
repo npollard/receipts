@@ -46,7 +46,8 @@ class OCRConfig:
     openai_model: str = "gpt-4o-mini"
     openai_temperature: float = 0.0
     # Cap on a Vision OCR reply; stops a repetition loop on long receipts from running on
-    vision_max_tokens: int = 2048
+    # (4096: a 30-line receipt can approach 2048)
+    vision_max_tokens: int = 4096
     
     def __post_init__(self):
         """Initialize default values after dataclass creation"""
@@ -76,7 +77,7 @@ class OCRConfig:
         - OCR_COMPARISON_MODE: Enable comparison mode (true/false)
         - OCR_OPENAI_MODEL: OpenAI model for fallback
         - OCR_OPENAI_TEMPERATURE: OpenAI temperature (0.0-2.0)
-        - OCR_VISION_MAX_TOKENS: max tokens of a Vision OCR reply (default 2048)
+        - OCR_VISION_MAX_TOKENS: max tokens of a Vision OCR reply (default 4096)
         """
         return cls(
             use_gpu=cls._get_bool_env('OCR_USE_GPU', None),
@@ -88,7 +89,7 @@ class OCRConfig:
             comparison_mode=cls._get_bool_env('OCR_COMPARISON_MODE', False),
             openai_model=cls._get_str_env('OCR_OPENAI_MODEL', 'gpt-4o-mini'),
             openai_temperature=cls._get_float_env('OCR_OPENAI_TEMPERATURE', 0.0),
-            vision_max_tokens=cls._get_int_env('OCR_VISION_MAX_TOKENS', 2048),
+            vision_max_tokens=cls._get_int_env('OCR_VISION_MAX_TOKENS', 4096),
         )
     
     @classmethod
@@ -112,7 +113,7 @@ class OCRConfig:
             comparison_mode=config_dict.get('comparison_mode', False),
             openai_model=config_dict.get('openai_model', 'gpt-4o-mini'),
             openai_temperature=config_dict.get('openai_temperature', 0.0),
-            vision_max_tokens=config_dict.get('vision_max_tokens', 2048),
+            vision_max_tokens=config_dict.get('vision_max_tokens', 4096),
         )
     
     def override(self, **kwargs) -> 'OCRConfig':

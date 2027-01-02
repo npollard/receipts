@@ -6,6 +6,7 @@ Pure functions. A prediction is a dict:
      "total": Decimal | None, "items": [{"name": str, "price": Decimal | None}],
      "merchant": str | None, "date": str | None,
      "retries": [str], "ocr_methods": [str], "vision_calls": int, "vision_truncated": bool,
+     "vision_strips": int,
      "parse_input_tokens": int, "parse_output_tokens": int,
      "vision_input_tokens": int, "vision_output_tokens": int,
      "estimated_cost": float, "seconds": float, "error": str | None}
@@ -146,6 +147,7 @@ def score_receipt(label: Dict[str, Any], prediction: Dict[str, Any]) -> Dict[str
         "ocr_methods": list(prediction.get("ocr_methods", [])),
         "vision_calls": int(prediction.get("vision_calls", 0)),
         "vision_truncated": prediction.get("vision_truncated") is True,
+        "vision_strips": int(prediction.get("vision_strips", 0) or 0),
         "parse_input_tokens": int(prediction.get("parse_input_tokens", 0)),
         "parse_output_tokens": int(prediction.get("parse_output_tokens", 0)),
         "vision_input_tokens": int(prediction.get("vision_input_tokens", 0)),
@@ -208,6 +210,7 @@ def _summary(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         "ocr_methods": dict(ocr_counts),
         "vision_calls": sum(row["vision_calls"] for row in rows),
         "vision_truncated": sum(1 for row in rows if row.get("vision_truncated")),
+        "vision_strips": sum(row.get("vision_strips", 0) for row in rows),
         "parse_input_tokens": sum(row["parse_input_tokens"] for row in rows),
         "parse_output_tokens": sum(row["parse_output_tokens"] for row in rows),
         "vision_input_tokens": sum(row["vision_input_tokens"] for row in rows),

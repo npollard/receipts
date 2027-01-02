@@ -113,7 +113,14 @@ attempted), the text length, and whether the Vision reply was cut off. The run p
 the folder and the file count. **These files hold receipt contents: they stay on this machine
 (gitignored under `eval/data/`) and are never shared.**
 
-A Vision OCR reply is capped at 2048 tokens (`OCR_VISION_MAX_TOKENS`), so a reply that loops
+Vision OCR sends the receipt as full-width horizontal strips, top to bottom, overlapping by
+about 15%, all in one request: OpenAI scales a whole photo to about a quarter of its
+resolution, too small for item text, while each strip keeps at least ~60% (a 3024 x 4032 photo
+becomes 4 strips; a small or wide image is sent whole). Each receipt's `vision_strips` is in the
+results file and the `--save-ocr` header. Vision cost grows with the strip count: the rough cost
+uses OpenAI's image tile math for a 3024 x 4032 photo (4 strips, about $0.029, vs $0.004 whole).
+
+A Vision OCR reply is capped at 4096 tokens (`OCR_VISION_MAX_TOKENS`), so a reply that loops
 on repeated lines stops instead of running for minutes. A reply that hits the cap keeps its
 text and is flagged: `vision_truncated` in each receipt's metrics and prediction in the results
 file, and a count on the run's closing line, e.g. `Vision calls 23 (2 cut off at max_tokens)`.

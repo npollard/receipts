@@ -19,6 +19,7 @@ PIL and numpy are imported inside the functions, so discovering files never load
 
 import base64
 import io
+import math
 from functools import lru_cache
 from pathlib import Path
 from typing import List, Tuple, Union
@@ -97,6 +98,73 @@ def to_array(image):
     """HxWx3 uint8 numpy array (what EasyOCR takes)."""
     import numpy as np
     return np.array(image.convert("RGB"))
+
+
+# -- strips for Vision OCR -------------------------------------------------------------------------
+#
+# OpenAI's "high" detail scales an image to fit 2048 x 2048, then (if larger) so its shortest side
+# is 768 px. A whole receipt photo (3024 x 4032) arrives at about 1/4 of its resolution, too small
+# for item text. Full-width horizontal strips keep most of it: the image is cut top to bottom into
+# strips short enough that each keeps STRIP_MIN_RESOLUTION after that scaling, each overlapping
+# the next by STRIP_OVERLAP of a strip's height.
+
+OPENAI_FIT_SIDE = 2048
+OPENAI_SHORT_SIDE = 768
+STRIP_MIN_RESOLUTION = 0.6  # share of the original resolution each strip should keep
+STRIP_OVERLAP = 0.15        # of a strip's height
+
+
+def openai_high_detail_size(width: int, height: int) -> Tuple[int, int]:
+    """The size OpenAI scales an image to at detail "high" (fit 2048 x 2048, shortest side 768)."""
+    fit = min(1.0, OPENAI_FIT_SIDE / max(width, height))
+    w, h = width * fit, height * fit
+    short = min(1.0, OPENAI_SHORT_SIDE / min(w, h))
+    return max(1, round(w * short)), max(1, round(h * short))
+
+
+def retained_resolution(width: int, height: int) -> float:
+    """Linear share of the image's resolution left after OpenAI's high-detail scaling (<= 1)."""
+    fit = min(1.0, OPENAI_FIT_SIDE / max(width, height))
+    return fit * min(1.0, OPENAI_SHORT_SIDE / (min(width, height) * fit))
+
+
+def strip_boxes(width: int, height: int, min_resolution: float = STRIP_MIN_RESOLUTION,
+                overlap: float = STRIP_OVERLAP) -> List[Tuple[int, int]]:
+    """(top, bottom) rows of full-width strips, top to bottom, covering the whole height.
+
+    The strip height is the largest that keeps `min_resolution` after OpenAI's scaling (for a
+    very wide image, where even a thin strip can't, the best that full width allows), so a
+    3024 x 4032 photo gives 4 strips of about 2.7:1. An image that keeps it whole is one strip.
+    Strips are equal in height and overlap by `overlap` of it.
+    """
+    goal = min(min_resolution, retained_resolution(width, 1))
+    if retained_resolution(width, height) >= goal - 1e-9:
+        return [(0, height)]
+    low, high = 1, height          # largest strip height that keeps the goal (monotone in height)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if retained_resolution(width, mid) >= goal - 1e-9:
+            low = mid
+        else:
+            high = mid - 1
+    max_strip = low
+    count = math.ceil((height / max_strip - overlap) / (1 - overlap))
+    strip = min(max_strip, math.ceil(height / (count - overlap * (count - 1))))
+    step = (height - strip) / (count - 1)
+    boxes = []
+    for i in range(count):
+        top = round(i * step)
+        boxes.append((top, min(height, top + strip)))
+    boxes[-1] = (height - strip, height)
+    return boxes
+
+
+def split_into_strips(image, min_resolution: float = STRIP_MIN_RESOLUTION,
+                      overlap: float = STRIP_OVERLAP) -> List:
+    """The image as full-width horizontal strips (PIL images), top to bottom; see strip_boxes."""
+    width, height = image.size
+    return [image.crop((0, top, width, bottom))
+            for top, bottom in strip_boxes(width, height, min_resolution, overlap)]
 
 
 def fit_for_upload(image, max_side: int = MAX_UPLOAD_SIDE):

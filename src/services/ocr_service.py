@@ -43,7 +43,7 @@ import numpy as np
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage
 
-from core.images import image_data_url, load_image, to_array
+from core.images import load_image, split_into_strips, to_array, to_data_url
 from core.logging import get_ocr_logger
 from core.exceptions import (
     OCRError, ImageProcessingError, TextExtractionError,
@@ -72,6 +72,8 @@ class OCRObservability:
     vision_output_tokens: int = 0
     # A Vision reply of this extraction stopped at the max_tokens limit (its text was kept)
     vision_truncated: bool = False
+    # Images (strips of the receipt) sent to Vision in this extraction (0 when Vision didn't run)
+    vision_strips: int = 0
 
     def __post_init__(self):
         if self.attempted_methods is None:
@@ -92,6 +94,7 @@ class OCRObservability:
             'vision_input_tokens': self.vision_input_tokens,
             'vision_output_tokens': self.vision_output_tokens,
             'vision_truncated': self.vision_truncated,
+            'vision_strips': self.vision_strips,
         }
 
 
@@ -101,8 +104,21 @@ VISION_OCR_PROMPT = (
     "Transcribe this receipt line by line: one output line per printed line, from top to bottom. "
     "Keep each item's name, quantity and price on the same line, as printed. "
     "Write each line as many times as it is printed and no more. "
+    "Transcribe only what is printed: never guess a line you can't read; write [unreadable] "
+    "for it instead. "
     "Output only the receipt's text: no markdown, no commentary."
 )
+# Added when the receipt is sent in several strips (core.images.split_into_strips)
+VISION_STRIPS_PROMPT = (
+    " The images are consecutive horizontal strips of one receipt, in order from top to bottom. "
+    "Adjacent strips overlap, so a line cut or repeated at a seam between two strips is "
+    "transcribed once."
+)
+
+
+def vision_ocr_prompt(strips: int) -> str:
+    """The Vision OCR prompt for a receipt sent as `strips` images."""
+    return VISION_OCR_PROMPT + (VISION_STRIPS_PROMPT if strips > 1 else "")
 
 
 class OCRService(ImageProcessingInterface):
@@ -194,6 +210,7 @@ class OCRService(ImageProcessingInterface):
         # during the current extract_text_with_observability call
         self._vision_tokens = [0, 0]
         self._vision_truncated = False
+        self._vision_strips = 0
 
         self._preprocess_chain = RunnableLambda(self._preprocess_image)
         self._ocr_chain = RunnableLambda(self._extract_easyocr_text)
@@ -231,9 +248,11 @@ class OCRService(ImageProcessingInterface):
         start_time = time.time()
         self._vision_tokens = [0, 0]
         self._vision_truncated = False
+        self._vision_strips = 0
         text, obs = self._extract_with_observability(image_path, use_vision_fallback, start_time)
         obs.vision_input_tokens, obs.vision_output_tokens = self._vision_tokens
         obs.vision_truncated = self._vision_truncated
+        obs.vision_strips = self._vision_strips
         self._last_observability = obs
         return text, obs
 
@@ -501,23 +520,21 @@ class OCRService(ImageProcessingInterface):
             return self._extract_easyocr_text(image_path)
 
     def _extract_vision_text(self, image_path: str) -> str:
-        """Extract text using OpenAI Vision API"""
-        try:
-            # Decoded once (HEIC, EXIF orientation, RGB) and sent as JPEG, like EasyOCR's input
-            image_url = image_data_url(image_path)
+        """Extract text using OpenAI Vision API
 
-            vision_prompt = VISION_OCR_PROMPT
+        The decoded, upright, full-size image is cut into full-width horizontal strips
+        (core.images.split_into_strips) so item text stays legible after OpenAI's scaling;
+        all strips of the receipt go in one request, in order, each at detail "high".
+        """
+        try:
+            # Decoded once (HEIC, EXIF orientation, RGB); each strip sent as JPEG, long side <= 2048
+            strips = split_into_strips(load_image(image_path))
+            self._vision_strips += len(strips)
 
             message = HumanMessage(
-                content=[
-                    {"type": "text", "text": vision_prompt},
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": image_url,
-                            "detail": "high"
-                        }
-                    }
+                content=[{"type": "text", "text": vision_ocr_prompt(len(strips))}] + [
+                    {"type": "image_url", "image_url": {"url": to_data_url(strip), "detail": "high"}}
+                    for strip in strips
                 ]
             )
 
