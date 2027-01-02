@@ -291,3 +291,139 @@ def test_tables_split_by_savings():
     text = run_eval.summary_table(summary)
     assert summary["with_savings"]["receipts"] == 1 and summary["without_savings"]["receipts"] == 2
     assert "with savings" in text and "without savings" in text and "discount" not in text
+
+
+# -- OCR mode ---------------------------------------------------------------------------------------
+
+def test_cost_estimate_per_ocr_mode():
+    assert run_eval.estimate_cost(10) == run_eval.estimate_cost(10, "auto")
+    assert run_eval.estimate_cost(10, "auto") == pytest.approx((10 * 0.0003, 10 * (3 * 0.0003 + 0.0038)))
+    assert run_eval.estimate_cost(10, "easyocr") == pytest.approx((10 * 0.0003, 10 * 3 * 0.0003))
+    assert run_eval.estimate_cost(10, "vision") == pytest.approx((10 * (0.0003 + 0.0038), 10 * (3 * 0.0003 + 0.0038)))
+
+
+@pytest.mark.parametrize("mode", ["auto", "easyocr", "vision"])
+def test_ocr_mode_goes_into_the_header_meta_and_processor(tmp_path, dataset, monkeypatch, mode):
+    built = []
+
+    class Processor:
+        def process(self, image_path):
+            raise RuntimeError("invented")
+
+    def fake_build(database_url=None, user_id=None, ocr_mode="auto"):
+        built.append((database_url, user_id, ocr_mode))
+        return Processor()
+
+    monkeypatch.setattr("services.batch_service.build_processor", fake_build)
+    output = []
+    argv = ["--data-dir", str(dataset), "--limit", "1"] + ([] if mode == "auto" else ["--ocr", mode])
+
+    path = run_eval.main(argv, results_dir=tmp_path / "results", log=output.append)
+
+    assert built == [(None, None, mode)]
+    assert f"Evaluating 1 receipts from {dataset / 'test'} (ocr: {mode})" in output
+    assert json.loads(path.read_text())["meta"]["ocr"] == mode
+    typical, _ = run_eval.estimate_cost(1, mode)
+    assert f"Rough cost: about ${typical:.4f}" in output[1]
+
+
+def test_unknown_ocr_mode_is_rejected(tmp_path, dataset):
+    with pytest.raises(SystemExit):
+        run_eval.main(["--data-dir", str(dataset), "--ocr", "tesseract"], processor=object(),
+                      results_dir=tmp_path / "results", log=lambda *_: None)
+
+
+# -- --save-ocr and truncated Vision replies ------------------------------------------------------------
+
+OCR_SECRET = "SOURDOUGH LOAF 6.50\nOAT LATTE 9.00\nTOTAL 15.50"
+STAMP = datetime(2027, 1, 2, 8, 15, tzinfo=timezone.utc)
+
+
+def private_harness(tmp_path):
+    private = tmp_path / "private"
+    write_private(private, "r1", verified=True)
+    write_private(private, "r2", verified=True)
+    harness = PipelineHarness(tmp_path, persist=False)
+    harness.ocr.default = OCR_SECRET
+    for _ in range(2):
+        harness.llm.then_json({"date": "2026-03-14", "total": 15.5,
+                               "items": [{"description": "Sourdough Loaf", "price": 6.5},
+                                         {"description": "Oat Latte", "price": 9.0}]})
+    return private, harness
+
+
+def test_save_ocr_writes_one_file_per_receipt_under_the_run_timestamp(tmp_path):
+    private, harness = private_harness(tmp_path)
+    output = []
+
+    path = run_eval.main(["--dataset", "private", "--data-dir", str(private), "--save-ocr"],
+                         processor=harness.processor, results_dir=tmp_path / "results",
+                         log=output.append, now=lambda: STAMP)
+
+    folder = private / "debug" / "ocr" / "20270102T081500Z"
+    assert path.name == "20270102T081500Z.json"
+    assert sorted(p.name for p in folder.iterdir()) == ["r1.txt", "r2.txt"]
+    saved = (folder / "r1.txt").read_text()
+    assert saved.startswith("# ocr method: easyocr (attempted: easyocr)\n"
+                            f"# text length: {len(OCR_SECRET)}\n"
+                            "# vision reply cut off: no\n# ----\n")
+    assert OCR_SECRET in saved
+
+    text = "\n".join(output)
+    assert f"OCR text: 2 file(s) in {folder}" in text
+    for secret in SECRETS + ("SOURDOUGH", "OAT LATTE", "15.50"):
+        assert secret not in text, secret
+
+
+def test_without_save_ocr_nothing_is_written(tmp_path):
+    private, harness = private_harness(tmp_path)
+    output = []
+
+    run_eval.main(["--dataset", "private", "--data-dir", str(private)], processor=harness.processor,
+                  results_dir=tmp_path / "results", log=output.append, now=lambda: STAMP)
+
+    assert not (private / "debug").exists()
+    assert not any(line.startswith("OCR text:") for line in output)
+
+
+def test_save_ocr_for_a_crashed_receipt(tmp_path):
+    private, _ = private_harness(tmp_path)
+
+    class Crash:
+        def process(self, image_path):
+            raise RuntimeError("invented")
+
+    run_eval.main(["--dataset", "private", "--data-dir", str(private), "--save-ocr", "--limit", "1"],
+                  processor=Crash(), results_dir=tmp_path / "results", log=lambda *_: None, now=lambda: STAMP)
+
+    saved = (private / "debug" / "ocr" / "20270102T081500Z" / "r1.txt").read_text()
+    assert saved.startswith("# ocr method: none (the receipt crashed") and "# text length: 0" in saved
+
+
+def test_a_truncated_vision_reply_is_counted_in_results_and_the_closing_line(tmp_path):
+    private, harness = private_harness(tmp_path)
+    harness.ocr.then_text(OCR_SECRET, method="vision", quality=0.8)   # r1: Vision, cut off
+    original = harness.ocr._obs
+    calls = []
+
+    def obs(*args):
+        result = original(*args)
+        calls.append(1)
+        result.vision_truncated = len(calls) == 1
+        return result
+
+    harness.ocr._obs = obs
+    output = []
+
+    path = run_eval.main(["--dataset", "private", "--data-dir", str(private), "--save-ocr"],
+                         processor=harness.processor, results_dir=tmp_path / "results",
+                         log=output.append, now=lambda: STAMP)
+
+    results = json.loads(path.read_text())
+    flags = [record["metrics"]["vision_truncated"] for record in results["receipts"]]
+    assert flags == [True, False]
+    assert [record["prediction"]["vision_truncated"] for record in results["receipts"]] == [True, False]
+    assert results["aggregate"]["overall"]["vision_truncated"] == 1
+    assert any("Vision calls 1 (1 cut off at max_tokens)" in line for line in output)
+    saved = (private / "debug" / "ocr" / "20270102T081500Z" / "r1.txt").read_text()
+    assert "# vision reply cut off: yes" in saved

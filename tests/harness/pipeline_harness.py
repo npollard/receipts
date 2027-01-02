@@ -52,6 +52,7 @@ class ScriptedOCR:
         self.vision_calls: List[str] = []
         self.vision_text = ""
         self.vision_usage = (0, 0)
+        self.vision_truncated = False   # the re-OCR reply stopped at max_tokens
         self.quality = 0.9
 
     def then_text(self, text: str, method: str = "easyocr", quality: float = 0.9,
@@ -66,7 +67,9 @@ class ScriptedOCR:
     def extract_text_with_observability(self, image_path: str, use_vision_fallback: bool = False):
         if use_vision_fallback:
             self.vision_calls.append(image_path)
-            return self.vision_text, self._obs(self.vision_text, "vision", 0.0, self.vision_usage)
+            obs = self._obs(self.vision_text, "vision", 0.0, self.vision_usage)
+            obs.vision_truncated = self.vision_truncated
+            return self.vision_text, obs
         self.calls.append(image_path)
         step = self._steps.pop(0) if self._steps else self.default
         if step is None:

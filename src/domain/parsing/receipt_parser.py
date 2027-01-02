@@ -119,7 +119,8 @@ Expected JSON format:
         Returns the first valid result. Otherwise returns the best invalid attempt by
         `attempt_rank` (`valid=False`, `parsed=None`, `raw_data` set when the model produced
         any JSON; `ocr_text` / `ocr_method` set when that attempt was parsed from re-OCR text).
-        `token_usage` covers every parse call, `vision_usage` every Vision re-OCR;
+        `token_usage` covers every parse call, `vision_usage` every Vision re-OCR
+        (`vision_truncated` if one of those replies stopped at its max_tokens limit);
         `retries` lists the strategies used.
 
         `ocr_quality` is the score the OCR stage measured for `ocr_text`; when it isn't
@@ -133,16 +134,19 @@ Expected JSON format:
         vision_usage = TokenUsage()
         best: Optional[ParsingResult] = None
         reocr_methods: List[str] = []
+        vision_truncated = False
 
         def finish(result: ParsingResult) -> ParsingResult:
             result.token_usage = usage
             result.vision_usage = vision_usage
+            result.vision_truncated = vision_truncated
             result.retries = list(self.current_retries)
             result.reocr_methods = list(reocr_methods)
             return result
 
         def record(result: ParsingResult) -> bool:
-            nonlocal best
+            nonlocal best, vision_truncated
+            vision_truncated = vision_truncated or result.vision_truncated
             if result.ocr_method:
                 reocr_methods.append(result.ocr_method)
             usage.add_usage(result.token_usage.input_tokens, result.token_usage.output_tokens)

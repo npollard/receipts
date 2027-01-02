@@ -29,6 +29,8 @@ class ParsingResult:
     # Tokens of Vision OCR calls the parser made during retries (kept apart from token_usage,
     # which counts parse calls only).
     vision_usage: TokenUsage = field(default_factory=TokenUsage)
+    # True when one of those Vision OCR replies stopped at its max_tokens limit
+    vision_truncated: bool = False
 
     def __post_init__(self):
         if self.token_usage is None:

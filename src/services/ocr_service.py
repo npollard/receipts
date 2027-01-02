@@ -70,6 +70,8 @@ class OCRObservability:
     # Tokens the Vision API calls of this extraction used (0 when Vision didn't run)
     vision_input_tokens: int = 0
     vision_output_tokens: int = 0
+    # A Vision reply of this extraction stopped at the max_tokens limit (its text was kept)
+    vision_truncated: bool = False
 
     def __post_init__(self):
         if self.attempted_methods is None:
@@ -89,15 +91,33 @@ class OCRObservability:
             'attempted_methods': self.attempted_methods,
             'vision_input_tokens': self.vision_input_tokens,
             'vision_output_tokens': self.vision_output_tokens,
+            'vision_truncated': self.vision_truncated,
         }
 
 
+OCR_MODES = ("auto", "easyocr", "vision")
+
+VISION_OCR_PROMPT = (
+    "Transcribe this receipt line by line: one output line per printed line, from top to bottom. "
+    "Keep each item's name, quantity and price on the same line, as printed. "
+    "Write each line as many times as it is printed and no more. "
+    "Output only the receipt's text: no markdown, no commentary."
+)
+
+
 class OCRService(ImageProcessingInterface):
-    """Service for OCR text extraction using local EasyOCR"""
+    """Service for OCR text extraction using local EasyOCR
+
+    ocr_mode picks the OCR method for each image:
+    - "auto" (default): EasyOCR, then OpenAI Vision if its quality is below the threshold or
+      EasyOCR errors.
+    - "easyocr": EasyOCR only; no Vision, not even on an error or low quality.
+    - "vision": OpenAI Vision only; EasyOCR is never run (its reader is never created).
+    """
 
     def __init__(self, config: OCRConfig = None, use_gpu: bool = None, lang: List[str] = None,
                  confidence_threshold: float = None, debug: bool = None, comparison_mode: bool = None,
-                 quality_threshold: float = None, debug_ocr: bool = None):
+                 quality_threshold: float = None, debug_ocr: bool = None, ocr_mode: str = "auto"):
         """
         Initialize EasyOCR service with configurable settings and thread control
 
@@ -110,7 +130,11 @@ class OCRService(ImageProcessingInterface):
             comparison_mode: Enable comparison with OpenAI Vision OCR for evaluation (overrides config if provided)
             quality_threshold: Minimum OCR quality score before fallback to Vision OCR (overrides config if provided)
             debug_ocr: Enable detailed OCR decision observability (overrides config if provided)
+            ocr_mode: "auto" (default), "easyocr" or "vision"; see the class docstring
         """
+        if ocr_mode not in OCR_MODES:
+            raise ValueError(f"ocr_mode must be one of {', '.join(OCR_MODES)}, not {ocr_mode!r}")
+        self.ocr_mode = ocr_mode
         # Use provided config or environment-based config
         if config is None:
             config = ENV_OCR_CONFIG
@@ -162,11 +186,14 @@ class OCRService(ImageProcessingInterface):
         self.vision_llm = ChatOpenAI(
             model=config.openai_model,
             temperature=config.openai_temperature,
+            max_tokens=config.vision_max_tokens,
             api_key=os.environ.get("OPENAI_API_KEY")
         )
 
-        # Vision tokens used during the current extract_text_with_observability call
+        # Vision tokens used, and whether a Vision reply was cut off at max_tokens,
+        # during the current extract_text_with_observability call
         self._vision_tokens = [0, 0]
+        self._vision_truncated = False
 
         self._preprocess_chain = RunnableLambda(self._preprocess_image)
         self._ocr_chain = RunnableLambda(self._extract_easyocr_text)
@@ -203,13 +230,33 @@ class OCRService(ImageProcessingInterface):
         """
         start_time = time.time()
         self._vision_tokens = [0, 0]
+        self._vision_truncated = False
         text, obs = self._extract_with_observability(image_path, use_vision_fallback, start_time)
         obs.vision_input_tokens, obs.vision_output_tokens = self._vision_tokens
+        obs.vision_truncated = self._vision_truncated
         self._last_observability = obs
         return text, obs
 
     def _extract_with_observability(self, image_path: str, use_vision_fallback: bool,
                                     start_time: float) -> Tuple[str, OCRObservability]:
+        if use_vision_fallback and self.ocr_mode == "easyocr":
+            raise OCRError("Vision OCR was requested, but ocr_mode is 'easyocr'")
+
+        if self.ocr_mode == "vision" and not use_vision_fallback:
+            # Forced Vision: EasyOCR is not run. Score the text like any OCR result.
+            text = self._extract_vision_text(image_path)
+            obs = OCRObservability(
+                method='vision',
+                start_time=start_time,
+                end_time=time.time(),
+                quality_score=self.score_ocr_quality(text),
+                text_length=len(text),
+                confidence_threshold=self.confidence_threshold,
+                attempted_methods=['vision'],
+            )
+            self._last_observability = obs
+            return text, obs
+
         if use_vision_fallback:
             logger.debug("Using Vision OCR fallback")
             text = self._extract_vision_text(image_path)
@@ -355,8 +402,9 @@ class OCRService(ImageProcessingInterface):
                 self._log_ocr_results(easyocr_text, quality_score, "EASYOCR")
                 self._log_quality_breakdown(reasoning, "EASYOCR")
 
-            # Determine if fallback is needed
-            should_fallback = self.should_fallback(easyocr_text, self.quality_threshold)
+            # Determine if fallback is needed (never in "easyocr" mode)
+            should_fallback = (self.ocr_mode != "easyocr"
+                               and self.should_fallback(easyocr_text, self.quality_threshold))
 
             if self.debug_ocr:
                 self._log_fallback_decision(quality_score, should_fallback, reasoning)
@@ -415,6 +463,8 @@ class OCRService(ImageProcessingInterface):
         logger.error(f"EasyOCR failed for {image_path}: {error}")
         if isinstance(error, ImageProcessingError):
             raise error
+        if self.ocr_mode == "easyocr":
+            raise TextExtractionError(f"EasyOCR failed for {image_path} (ocr_mode 'easyocr': no Vision): {error}") from error
 
         if self.debug_ocr:
             self._log_error_handling(error)
@@ -456,11 +506,7 @@ class OCRService(ImageProcessingInterface):
             # Decoded once (HEIC, EXIF orientation, RGB) and sent as JPEG, like EasyOCR's input
             image_url = image_data_url(image_path)
 
-            vision_prompt = """
-            Extract all text from this receipt image. Return ONLY the extracted text
-            without any additional commentary, formatting, or explanations.
-            Preserve the layout and structure as much as possible.
-            """
+            vision_prompt = VISION_OCR_PROMPT
 
             message = HumanMessage(
                 content=[
@@ -469,7 +515,7 @@ class OCRService(ImageProcessingInterface):
                         "type": "image_url",
                         "image_url": {
                             "url": image_url,
-                            "detail": "auto"
+                            "detail": "high"
                         }
                     }
                 ]
@@ -479,7 +525,14 @@ class OCRService(ImageProcessingInterface):
             input_tokens, output_tokens, _ = extract_token_usage(response)
             self._vision_tokens[0] += input_tokens or 0
             self._vision_tokens[1] += output_tokens or 0
-            extracted_text = response.content.strip()
+            extracted_text = (response.content or "").strip()
+
+            metadata = getattr(response, "response_metadata", None) or {}
+            if metadata.get("finish_reason") == "length":
+                # Keep the text (usually most of the receipt), but record that it was cut off
+                self._vision_truncated = True
+                logger.warning(f"Vision OCR reply for {os.path.basename(image_path)} stopped at "
+                               f"max_tokens ({self.config.vision_max_tokens}); keeping the truncated text")
 
             return extracted_text
 

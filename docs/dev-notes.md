@@ -258,7 +258,44 @@ Phase 1: evaluation
   - Partials (14) mostly get the total but miss items: long receipts (8563, 8566, 8570) take
     ~28 s with F1 0.45–0.78; IMG_8569 (many identical $1.00 lines) F1 0.26, the predicted
     repeated-line hazard; IMG_8565 (refund, negative total) can't pass yet
-  - Next: the same 23 with Vision OCR forced for every receipt, vs today's EasyOCR
+  - Next: the same 23 with Vision OCR forced for every receipt, vs today's EasyOCR.
+    Tooling done (CLI, 2027-01-01, uncommitted; 434 tests): `run_eval --ocr
+    auto|easyocr|vision` (meta.ocr in results) and `python -m eval.compare A.json B.json`
+    (per-receipt better/worse by total ok and price F1, summary over shared receipts).
+    "easyocr" also turns off the parser's Vision re-OCR. The $0.0038/Vision-call estimate
+    predates the 2048 px cap; the Vision run will give the real figure
+  - [x] Forced-Vision run (2027-01-01, results 20270101T212112Z.json; IMG_8561 is now the
+        other photo of the same receipt, so that row isn't like for like). vs baseline:
+        total correct 57% → 78%, failure 17% → 13%, false success 9% → 9%, but price F1
+        0.56 → 0.45 and date 73% → 64%. Mean $0.0005 → $0.0065, mean 12.4 s → 45.2 s
+        (median 11.0 → 16.3). The 4 empty parses are gone (8556 success; 8557, 8558 total
+        ok but F1 0.00). The 3 longest receipts (8566, 8570, 8574) failed at 165–418 s and
+        $0.016–0.026. Verdict: Vision as-is is not a drop-in replacement
+  - Likely causes, in the Vision OCR call (`_extract_vision_text`): no max_tokens, so a
+    repetition loop on long receipts runs to the model's output limit (the same failure
+    as drafting); the prompt asks to "preserve the layout", which may put prices in a
+    column apart from their names, so the parser gets totals right but pairs prices
+    wrong; `detail: "auto"`. Next: save each receipt's OCR text locally (debug) to confirm,
+    then cap tokens and ask for one printed line per line, name and price together.
+    Done (CLI, 2027-01-01, uncommitted; 446 tests): `run_eval --save-ocr` writes
+    `<data dir>/debug/ocr/<run stamp>/<id>.txt`; Vision OCR has max_tokens 2048
+    (`OCR_VISION_MAX_TOKENS`), detail "high", a line-by-line prompt (VISION_OCR_PROMPT),
+    and a cut-off reply is kept and flagged (`vision_truncated`, counted on the closing
+    line). Applies to the auto fallback and parser re-OCR too. "high" detail raises Vision
+    input cost; the next run measures it
+  - [x] Vision run 2 (2027-01-01, results 20270101T215339Z.json, OCR text saved): price F1
+        0.42 (run 1: 0.45), total correct 70%, false success 13%, 4 replies cut off at
+        2048 tokens, mean $0.0053 and 32.1 s; 8574 still 290 s. The prompt and cap didn't
+        fix item accuracy
+  - Cause found (Claude read 2 saved OCR texts against their labels): Vision invents the
+    item lines. It reads the large print (store name, total, sometimes date) and makes up
+    plausible items, even a wrong store and city. So totals match while items don't.
+    Reason: OpenAI "high" detail scales an image to fit 2048 × 2048 and then its short
+    side to 768 px, so a whole-receipt photo reaches the model at ~1/4 of its resolution
+    and item text is unreadable. EasyOCR reads the full-size image, hence its better item
+    F1. This likely also explains the bad gpt-4o drafts (same scaling). Fix to try: send
+    the receipt as overlapping horizontal strips (wide, ~2.5:1), which keeps ~2/3 of the
+    resolution after OpenAI's scaling
 - [x] First private baseline, superseded by the one above (11 receipts, labels before the rule):
       success 27%, partial 36%, failure 36%, false success 9% (1), total correct 55%, mean
       price F1 0.50, date correct 60% (6/10), merchant 0% (not extracted). $0.0003 and 8.7 s

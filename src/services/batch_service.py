@@ -64,8 +64,13 @@ def _set_worker_thread_limits(ocr_threads: int) -> None:
         os.environ[var] = str(ocr_threads)
 
 
-def build_processor(database_url: Optional[str] = None, user_id: Optional[UUID] = None) -> Processor:
-    """The production pipeline. Without a user_id nothing is saved (--no-db)."""
+def build_processor(database_url: Optional[str] = None, user_id: Optional[UUID] = None,
+                    ocr_mode: str = "auto") -> Processor:
+    """The production pipeline. Without a user_id nothing is saved (--no-db).
+
+    ocr_mode: "auto" (EasyOCR, Vision as fallback), "easyocr" (no Vision at all, so the
+    parser's Vision re-OCR retry is off too) or "vision" (Vision only). See OCRService.
+    """
     from services.ocr_service import OCRService
     from domain.parsing.receipt_parser import ReceiptParser
     from domain.validation.validation_service import ValidationService
@@ -75,10 +80,11 @@ def build_processor(database_url: Optional[str] = None, user_id: Optional[UUID] 
         from infrastructure.database import ReceiptRepository
         repository = ReceiptRepository(user_id, database_url)
 
-    ocr_service = OCRService()
+    ocr_service = OCRService(ocr_mode=ocr_mode)
     return Processor(
         ocr_service=ocr_service,
-        parser=ReceiptParser(ocr_service=ocr_service),
+        # Without an OCR service the parser has no Vision re-OCR retry: "easyocr" means no Vision.
+        parser=ReceiptParser(ocr_service=None if ocr_mode == "easyocr" else ocr_service),
         validator=ValidationService(),
         repository=repository,
     )

@@ -3,6 +3,8 @@
     python -m eval.run_eval                  # first 20 receipts of eval/data/cord/test
     python -m eval.run_eval --limit 50 --split test --data-dir eval/data/cord
     python -m eval.run_eval --dataset private   # verified labels in eval/data/private
+    python -m eval.run_eval --ocr vision        # force the OCR method: auto (default), easyocr, vision
+    python -m eval.run_eval --save-ocr          # also keep each receipt's OCR text (local only)
 
 Same OCR, parser and validation as main.py, with no database (nothing saved, no
 duplicate checks), one image at a time. This makes paid OpenAI calls. Results go to
@@ -85,11 +87,22 @@ def find_private_receipts(data_dir: Path, limit: int) -> Tuple[List[Tuple[Path, 
     return pairs[:limit], unverified
 
 
-def estimate_cost(receipts: int) -> Tuple[float, float]:
-    """(typical, worst case) USD: one parse each vs every retry plus a Vision call."""
-    typical = receipts * PARSE_COST
-    worst = receipts * (MAX_PARSES_PER_RECEIPT * PARSE_COST + MAX_VISION_PER_RECEIPT * VISION_COST)
-    return typical, worst
+OCR_MODES = ("auto", "easyocr", "vision")
+
+
+def estimate_cost(receipts: int, ocr_mode: str = "auto") -> Tuple[float, float]:
+    """(typical, worst case) USD for the OCR mode.
+
+    auto: one parse each; at worst every retry plus one Vision call (fallback or re-OCR).
+    easyocr: no Vision at all; at worst every retry.
+    vision: one Vision call and one parse each; at worst every retry (no re-OCR after Vision).
+    """
+    worst_parses = receipts * MAX_PARSES_PER_RECEIPT * PARSE_COST
+    if ocr_mode == "easyocr":
+        return receipts * PARSE_COST, worst_parses
+    if ocr_mode == "vision":
+        return receipts * (PARSE_COST + VISION_COST), worst_parses + receipts * VISION_COST
+    return receipts * PARSE_COST, worst_parses + receipts * MAX_VISION_PER_RECEIPT * VISION_COST
 
 
 def _decimal(value: Any) -> Optional[Decimal]:
@@ -117,6 +130,7 @@ def prediction_from_result(result, seconds: float) -> Dict[str, Any]:
         "retries": list(result.retries),
         "ocr_methods": list(result.ocr_attempted_methods),
         "vision_calls": result.ocr_attempted_methods.count("vision"),
+        "vision_truncated": getattr(result, "vision_truncated", False) is True,
         "parse_input_tokens": usage.input_tokens - result.vision_input_tokens,
         "parse_output_tokens": usage.output_tokens - result.vision_output_tokens,
         "vision_input_tokens": result.vision_input_tokens,
@@ -154,19 +168,45 @@ def receipt_line(number: int, count: int, receipt_id: str, metrics: Dict[str, An
             f"{metrics['seconds']:.1f}s")
 
 
+def save_ocr_text(folder: Path, receipt_id: str, result) -> Path:
+    """Write the text the parser's kept result came from, under a short header.
+
+    The header holds the OCR method(s), the text length and whether a Vision reply was cut off
+    at max_tokens. None of it is ever printed: the files hold receipt contents.
+    """
+    text = (result.ocr_text or "") if result is not None else ""
+    if result is None:
+        header = ["ocr method: none (the receipt crashed before OCR text was kept)"]
+    else:
+        attempted = ", ".join(result.ocr_attempted_methods) or "none"
+        header = [f"ocr method: {result.ocr_method} (attempted: {attempted})"]
+    header += [f"text length: {len(text)}",
+               f"vision reply cut off: {'yes' if result is not None and result.vision_truncated else 'no'}"]
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{receipt_id}.txt"
+    path.write_text("".join(f"# {line}\n" for line in header) + "# ----\n" + text + "\n", encoding="utf-8")
+    return path
+
+
 def evaluate(receipts: List[Tuple[Path, Path]], processor, log=print,
              clock: Callable[[], float] = time.perf_counter,
-             currency: str = CURRENCY) -> List[Dict[str, Any]]:
-    """Process each image and score it. A crash is recorded as a failure; the run goes on."""
+             currency: str = CURRENCY, ocr_dir: Optional[Path] = None) -> List[Dict[str, Any]]:
+    """Process each image and score it. A crash is recorded as a failure; the run goes on.
+
+    With ocr_dir, each receipt's OCR text is saved there (see save_ocr_text).
+    """
     records = []
     for number, (image, label_path) in enumerate(receipts, start=1):
         label = read_label(label_path, currency)
         start = clock()
+        result = None
         try:
             result = processor.process(str(image))
             prediction = prediction_from_result(result, clock() - start)
         except Exception as e:  # keep going: one bad receipt must not end the run
             prediction = crash_prediction(e, clock() - start)
+        if ocr_dir is not None:
+            save_ocr_text(ocr_dir, label_path.stem, result)
         metrics = score_receipt(label, prediction)
         records.append({"id": label_path.stem, "image": image.name, "label": label_to_json(label),
                         "prediction": _json_safe(prediction), "metrics": metrics})
@@ -213,15 +253,15 @@ def summary_table(summary: Dict[str, Any]) -> str:
     """Aggregate numbers only (rates over labeled receipts; "lab" = receipts with that field labeled)."""
     overall = summary["overall"]
     lines = _table(summary, ACCURACY_COLUMNS) + [""] + _table(summary, COST_COLUMNS)
-    lines.append(f"Total cost ${overall['total_cost']:.4f}; Vision calls {overall['vision_calls']}; "
-                 f"retries {overall['retries'] or 'none'}")
+    lines.append(f"Total cost ${overall['total_cost']:.4f}; Vision calls {overall['vision_calls']} "
+                 f"({overall['vision_truncated']} cut off at max_tokens); retries {overall['retries'] or 'none'}")
     return "\n".join(lines)
 
 
-def build_eval_processor():
-    """The production pipeline (main.py's), without a database."""
+def build_eval_processor(ocr_mode: str = "auto"):
+    """The production pipeline (main.py's), without a database, with the given OCR mode."""
     from services.batch_service import build_processor
-    return build_processor(database_url=None, user_id=None)
+    return build_processor(database_url=None, user_id=None, ocr_mode=ocr_mode)
 
 
 def main(argv=None, processor=None, results_dir: Path = DEFAULT_RESULTS_DIR, log=print,
@@ -233,6 +273,10 @@ def main(argv=None, processor=None, results_dir: Path = DEFAULT_RESULTS_DIR, log
                         help=f"default {DEFAULT_DATA_DIR} (cord) or {DEFAULT_PRIVATE_DIR} (private)")
     parser.add_argument("--split", default="test", help="cord only: subfolder of --data-dir (default: test)")
     parser.add_argument("--limit", type=int, default=20, help="first N receipts (default 20)")
+    parser.add_argument("--save-ocr", action="store_true",
+                        help="save each receipt's OCR text to <data dir>/debug/ocr/<run timestamp>/ (local only)")
+    parser.add_argument("--ocr", choices=OCR_MODES, default="auto",
+                        help="auto (default: EasyOCR, Vision as fallback), easyocr (no Vision), vision (Vision only)")
     args = parser.parse_args(argv)
 
     if args.dataset == "private":
@@ -252,24 +296,31 @@ def main(argv=None, processor=None, results_dir: Path = DEFAULT_RESULTS_DIR, log
         if not receipts:
             log(f"No receipts in {source}. Run: python -m eval.download_cord")
             return None
-    typical, worst = estimate_cost(len(receipts))
-    log(f"Evaluating {len(receipts)} receipts from {source}")
-    log(f"Rough cost: about ${typical:.4f} (one parse each, ${PARSE_COST}/parse); "
-        f"at most ${worst:.4f} if every receipt needs all retries and a Vision call (${VISION_COST}/call)")
+    typical, worst = estimate_cost(len(receipts), args.ocr)
+    log(f"Evaluating {len(receipts)} receipts from {source} (ocr: {args.ocr})")
+    typical_note = {"auto": "one parse each", "easyocr": "one parse each, no Vision",
+                    "vision": "one Vision call and one parse each"}[args.ocr]
+    worst_note = {"auto": "all retries and a Vision call", "easyocr": "all retries",
+                  "vision": "all retries"}[args.ocr]
+    log(f"Rough cost: about ${typical:.4f} ({typical_note}; ${PARSE_COST}/parse, ${VISION_COST}/Vision call); "
+        f"at most ${worst:.4f} if every receipt needs {worst_note}")
 
     started = now()
+    stamp = started.strftime('%Y%m%dT%H%M%SZ')
+    ocr_dir = Path(data_dir) / "debug" / "ocr" / stamp if args.save_ocr else None
     try:
-        records = evaluate(receipts, processor or build_eval_processor(), log=log, currency=currency)
+        records = evaluate(receipts, processor or build_eval_processor(args.ocr), log=log, currency=currency,
+                           ocr_dir=ocr_dir)
     finally:
         logging.disable(logging.NOTSET)
     summary = aggregate([record["metrics"] for record in records])
 
     results_dir = Path(results_dir)
     results_dir.mkdir(parents=True, exist_ok=True)
-    path = results_dir / f"{started.strftime('%Y%m%dT%H%M%SZ')}.json"
+    path = results_dir / f"{stamp}.json"
     path.write_text(json.dumps({
         "meta": {"dataset": "naver-clova-ix/cord-v2" if args.dataset == "cord" else "private",
-                 "split": args.split if args.dataset == "cord" else None,
+                 "split": args.split if args.dataset == "cord" else None, "ocr": args.ocr,
                  "data_dir": str(data_dir), "receipts": len(records),
                  "started_at": started.isoformat(), "finished_at": now().isoformat()},
         "aggregate": summary,
@@ -279,6 +330,9 @@ def main(argv=None, processor=None, results_dir: Path = DEFAULT_RESULTS_DIR, log
     log("")
     log(summary_table(summary))
     log(f"\nResults: {path}")
+    if ocr_dir is not None:
+        count = len(list(ocr_dir.glob("*.txt"))) if ocr_dir.is_dir() else 0
+        log(f"OCR text: {count} file(s) in {ocr_dir} (local only: they hold receipt contents)")
     return path
 
 

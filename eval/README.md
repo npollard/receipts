@@ -20,6 +20,8 @@ Two datasets:
   ok/wrong, price F1, cost and seconds, and the summary table holds only aggregate numbers.
   Paste the summary table, never the results file or a label.
 - Image file names are printed as ids, so don't put anything private in them.
+- `--save-ocr` files (`<data dir>/debug/ocr/`) and draft debug replies
+  (`eval/data/private/debug/`) hold receipt text: local only, never share them.
 
 ## Adding receipts to the private set
 
@@ -84,10 +86,55 @@ python -m eval.run_eval --limit 20              # default dataset: cord
 
 # Private
 python -m eval.run_eval --dataset private --limit 20
+
+# Force the OCR method (either dataset)
+python -m eval.run_eval --dataset private --ocr vision
+
+# Also keep the OCR text each receipt was parsed from (local only)
+python -m eval.run_eval --dataset private --ocr vision --save-ocr
 ```
 
 Each run prints a rough cost first, then writes `eval/results/<UTC timestamp>.json` and a
 summary table (overall, with savings, without savings).
+
+`--ocr` picks the OCR method; everything else (parser, retries, validation) is unchanged:
+
+- `auto` (default, what `main.py` does): EasyOCR, then Vision if its quality is below 0.25 or
+  EasyOCR fails; the parser may also re-OCR with Vision when quality is low.
+- `easyocr`: EasyOCR only. No Vision at all, not even on an error or low quality (the parser's
+  Vision re-OCR retry is off too).
+- `vision`: Vision only, one call per receipt; EasyOCR is not run.
+
+`--save-ocr` writes, for each receipt, the OCR text its kept parse came from (the Vision
+re-OCR text when the parser's retry used it) to
+`<data dir>/debug/ocr/<run timestamp>/<receipt id>.txt`, with the same timestamp as the
+results file. Each file starts with a short header: the OCR method (and the methods
+attempted), the text length, and whether the Vision reply was cut off. The run prints only
+the folder and the file count. **These files hold receipt contents: they stay on this machine
+(gitignored under `eval/data/`) and are never shared.**
+
+A Vision OCR reply is capped at 2048 tokens (`OCR_VISION_MAX_TOKENS`), so a reply that loops
+on repeated lines stops instead of running for minutes. A reply that hits the cap keeps its
+text and is flagged: `vision_truncated` in each receipt's metrics and prediction in the results
+file, and a count on the run's closing line, e.g. `Vision calls 23 (2 cut off at max_tokens)`.
+
+The mode is shown in the header line (`... (ocr: vision)`), stored in the results file's
+`meta.ocr`, and the rough cost accounts for it. Each receipt's `ocr_methods` and
+`vision_calls` record what actually ran.
+
+### Comparing two runs
+
+```bash
+python -m eval.compare eval/results/<A>.json eval/results/<B>.json
+```
+
+Free (reads the two results files only). For each receipt in both runs (matched by id) it
+prints the outcome, total ok and price F1 from A → B, marked `[better]`, `[worse]` or
+`[mixed]` (by total ok and price F1; outcome alone isn't a score). Then a summary side by side
+with the delta B − A (success / partial / failure, false success, total correct, mean price F1,
+date correct, mean cost, mean seconds), computed over the receipts in both runs only. It also
+lists receipts found in only one run and each run's dataset, OCR mode and start time. Like the
+other tools it prints ids, outcomes and scores only, so its output is safe to paste.
 
 ## Metrics
 

@@ -45,6 +45,8 @@ class OCRConfig:
     # OpenAI Vision Settings (for fallback)
     openai_model: str = "gpt-4o-mini"
     openai_temperature: float = 0.0
+    # Cap on a Vision OCR reply; stops a repetition loop on long receipts from running on
+    vision_max_tokens: int = 2048
     
     def __post_init__(self):
         """Initialize default values after dataclass creation"""
@@ -57,6 +59,7 @@ class OCRConfig:
         self.confidence_threshold = max(0.0, min(1.0, self.confidence_threshold))
         self.quality_threshold = max(0.0, min(1.0, self.quality_threshold))
         self.openai_temperature = max(0.0, min(2.0, self.openai_temperature))
+        self.vision_max_tokens = max(1, int(self.vision_max_tokens))
     
     @classmethod
     def from_environment(cls) -> 'OCRConfig':
@@ -73,6 +76,7 @@ class OCRConfig:
         - OCR_COMPARISON_MODE: Enable comparison mode (true/false)
         - OCR_OPENAI_MODEL: OpenAI model for fallback
         - OCR_OPENAI_TEMPERATURE: OpenAI temperature (0.0-2.0)
+        - OCR_VISION_MAX_TOKENS: max tokens of a Vision OCR reply (default 2048)
         """
         return cls(
             use_gpu=cls._get_bool_env('OCR_USE_GPU', None),
@@ -84,6 +88,7 @@ class OCRConfig:
             comparison_mode=cls._get_bool_env('OCR_COMPARISON_MODE', False),
             openai_model=cls._get_str_env('OCR_OPENAI_MODEL', 'gpt-4o-mini'),
             openai_temperature=cls._get_float_env('OCR_OPENAI_TEMPERATURE', 0.0),
+            vision_max_tokens=cls._get_int_env('OCR_VISION_MAX_TOKENS', 2048),
         )
     
     @classmethod
@@ -107,6 +112,7 @@ class OCRConfig:
             comparison_mode=config_dict.get('comparison_mode', False),
             openai_model=config_dict.get('openai_model', 'gpt-4o-mini'),
             openai_temperature=config_dict.get('openai_temperature', 0.0),
+            vision_max_tokens=config_dict.get('vision_max_tokens', 2048),
         )
     
     def override(self, **kwargs) -> 'OCRConfig':
@@ -130,6 +136,7 @@ class OCRConfig:
             comparison_mode=self.comparison_mode,
             openai_model=self.openai_model,
             openai_temperature=self.openai_temperature,
+            vision_max_tokens=self.vision_max_tokens,
         )
         
         # Apply overrides
@@ -158,6 +165,7 @@ class OCRConfig:
             'comparison_mode': self.comparison_mode,
             'openai_model': self.openai_model,
             'openai_temperature': self.openai_temperature,
+            'vision_max_tokens': self.vision_max_tokens,
         }
     
     @staticmethod
@@ -172,6 +180,15 @@ class OCRConfig:
         try:
             value = os.environ.get(key)
             return float(value) if value else default
+        except (ValueError, TypeError):
+            return default
+    
+    @staticmethod
+    def _get_int_env(key: str, default: int) -> int:
+        """Get integer value from environment variable"""
+        try:
+            value = os.environ.get(key)
+            return int(value) if value else default
         except (ValueError, TypeError):
             return default
     
@@ -199,7 +216,8 @@ class OCRConfig:
   Debug OCR: {self.debug_ocr}
   Comparison Mode: {self.comparison_mode}
   OpenAI Model: {self.openai_model}
-  OpenAI Temperature: {self.openai_temperature}"""
+  OpenAI Temperature: {self.openai_temperature}
+  Vision Max Tokens: {self.vision_max_tokens}"""
     
     def __repr__(self) -> str:
         """Detailed representation of OCRConfig"""

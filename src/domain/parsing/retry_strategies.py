@@ -136,8 +136,9 @@ class ParserRetryStrategies:
         result.ocr_method = "vision"
 
         try:
-            fallback_text, vision_usage = self._vision_reocr(image_path)
+            fallback_text, vision_usage, truncated = self._vision_reocr(image_path)
             result.vision_usage = vision_usage
+            result.vision_truncated = truncated
             if not fallback_text or fallback_text.strip() == "":
                 result.error = "OCR fallback returned empty text"
                 return result
@@ -152,21 +153,22 @@ class ParserRetryStrategies:
             parsed.ocr_text = fallback_text
             parsed.ocr_method = "vision"
             parsed.vision_usage = vision_usage
+            parsed.vision_truncated = truncated
             return parsed
         except Exception as e:
             result.error = f"OCR fallback failed: {str(e)}"
             return result
 
     def _vision_reocr(self, image_path: str):
-        """Vision OCR of the image: (text, TokenUsage of the Vision call)."""
+        """Vision OCR of the image: (text, TokenUsage of the Vision call, reply cut off at max_tokens)."""
         usage = TokenUsage()
         extract = getattr(self.ocr_service, "extract_text_with_observability", None)
         if extract is None:
-            return self.ocr_service.extract_text(image_path, use_vision_fallback=True), usage
+            return self.ocr_service.extract_text(image_path, use_vision_fallback=True), usage, False
         text, obs = extract(image_path, use_vision_fallback=True)
         usage.add_usage(getattr(obs, "vision_input_tokens", 0) or 0,
                         getattr(obs, "vision_output_tokens", 0) or 0)
-        return text, usage
+        return text, usage, getattr(obs, "vision_truncated", False) is True
 
     def _invoke_and_validate(
         self,

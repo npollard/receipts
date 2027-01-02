@@ -59,6 +59,7 @@ class PipelineResult:
     token_usage: TokenUsage = field(default_factory=TokenUsage)  # parse calls + Vision OCR calls
     vision_input_tokens: int = 0    # the Vision share of token_usage
     vision_output_tokens: int = 0
+    vision_truncated: bool = False  # a Vision OCR reply (OCR stage or parser re-OCR) hit max_tokens
     ocr_method: str = "none"
     ocr_quality: float = 0.0
     ocr_attempted_methods: List[str] = field(default_factory=list)
@@ -178,6 +179,7 @@ class Processor:
         if parsing.vision_usage is not None:
             self._add_vision_tokens(result, parsing.vision_usage.input_tokens,
                                     parsing.vision_usage.output_tokens)
+        result.vision_truncated = result.vision_truncated or getattr(parsing, "vision_truncated", False) is True
         # The parser may have re-OCR'd the image (OCR_FALLBACK). Report it, and when the
         # result came from that text, store and report the text it was parsed from.
         result.ocr_attempted_methods.extend(parsing.reocr_methods or [])
@@ -226,6 +228,7 @@ class Processor:
                 result.ocr_quality = obs.quality_score
                 result.ocr_attempted_methods = list(obs.attempted_methods or [])
                 result.ocr_duration_ms += obs.duration_ms
+                result.vision_truncated = result.vision_truncated or getattr(obs, "vision_truncated", False) is True
             if text and text.strip():
                 if obs is None:  # no measurement from the OCR service: score the text here
                     result.ocr_quality = self.ocr_service.score_ocr_quality(text)
